@@ -361,7 +361,13 @@ data class AiSettings(
     /** 用户自定义支付方式（如具体银行卡/信用卡名） */
     val customPaymentMethods: List<String> = emptyList(),
     /** 首次启动引导是否已完成（完成或跳过后不再出现） */
-    val onboardingCompleted: Boolean = false
+    val onboardingCompleted: Boolean = false,
+    /** 是否接收 GitHub Pre-release 测试版更新 */
+    val includePreReleaseUpdates: Boolean = false,
+    /** 上次自动检查更新成功的时间戳（毫秒），用于 24 小时冷却 */
+    val lastUpdateCheckAt: Long = 0L,
+    /** 用户选择「忽略此版本」的 Release Tag（如 v1.2.0），仅抑制自动弹窗 */
+    val ignoredUpdateTag: String = ""
 ) {
     fun allPurchasePlatforms(): List<String> =
         (PaymentOptionDefaults.defaultPurchasePlatforms + customPurchasePlatforms).distinct()

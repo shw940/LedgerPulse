@@ -6,6 +6,7 @@ import com.solstice.ledger.data.reminder.AndroidReminderScheduler
 import com.solstice.ledger.data.repository.LedgerStore
 import com.solstice.ledger.data.repository.RoomLedgerStore
 import com.solstice.ledger.data.repository.SettingsRepository
+import com.solstice.ledger.data.update.AppUpdateManager
 import com.solstice.ledger.domain.agent.DeepSeekAccountingAgent
 import com.solstice.ledger.domain.importing.BatchImportEngine
 import com.solstice.ledger.domain.management.ExpenseManager
@@ -35,6 +36,8 @@ class LedgerApp : Application() {
     lateinit var expenseManager: ExpenseManager
         private set
     lateinit var batchImportEngine: BatchImportEngine
+        private set
+    lateinit var updateManager: AppUpdateManager
         private set
 
     override fun onCreate() {
@@ -78,6 +81,12 @@ class LedgerApp : Application() {
         batchImportEngine = BatchImportEngine(
             store = store,
             recognizer = recognizer
+        )
+
+        updateManager = AppUpdateManager(
+            context = this,
+            settingsRepository = settingsRepository,
+            scope = appScope
         )
 
         // 若系统已授予通知使用权但服务尚未绑定（如覆盖安装后），自动请求系统重绑

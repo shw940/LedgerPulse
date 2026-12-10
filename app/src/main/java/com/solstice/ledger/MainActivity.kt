@@ -20,10 +20,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,10 +37,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
@@ -44,8 +52,11 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.solstice.ledger.data.importing.BatchSourcePreprocessor
+import com.solstice.ledger.data.update.AppUpdateInstaller
+import com.solstice.ledger.data.update.AppUpdateManager
 import com.solstice.ledger.domain.model.LedgerTimeFormatters
 import com.solstice.ledger.domain.model.MoneyFormatters
+import com.solstice.ledger.domain.update.AppUpdateUiState
 import com.solstice.ledger.service.NotificationPermissionHelper
 import com.solstice.ledger.service.PermissionStatus
 import com.solstice.ledger.ui.capture.AddExpenseScreen
@@ -65,6 +76,8 @@ import com.solstice.ledger.ui.settings.SettingsScreen
 import com.solstice.ledger.ui.stats.StatsScreen
 import com.solstice.ledger.ui.theme.LedgerExpressiveTheme
 import com.solstice.ledger.ui.theme.LedgerMotion
+import com.solstice.ledger.ui.update.AppUpdateSheet
+import kotlinx.coroutines.launch
 import java.time.YearMonth
 
 class MainActivity : ComponentActivity() {
@@ -73,6 +86,7 @@ class MainActivity : ComponentActivity() {
     private val sharedImportFileUrisState = mutableStateOf<List<Uri>>(emptyList())
     private val deepLinkExpenseIdState = mutableStateOf<Long?>(null)
     private val openScreenshotCaptureState = mutableStateOf(false)
+    private val openUpdateFromNotificationState = mutableStateOf<Pair<Boolean, String?>>(false to null)
     private val permissionStatusState = mutableStateOf(PermissionStatus())
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -97,15 +111,28 @@ class MainActivity : ComponentActivity() {
                     deepLinkExpenseId = deepLinkExpenseIdState.value,
                     onClearDeepLinkExpense = { deepLinkExpenseIdState.value = null },
                     openScreenshotCapture = openScreenshotCaptureState.value,
-                    onClearOpenScreenshotCapture = { openScreenshotCaptureState.value = false }
+                    onClearOpenScreenshotCapture = { openScreenshotCaptureState.value = false },
+                    openUpdateFromNotification = openUpdateFromNotificationState.value,
+                    onClearOpenUpdateFromNotification = { openUpdateFromNotificationState.value = false to null }
                 )
             }
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        (application as LedgerApp).updateManager.setAppInForeground(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        (application as LedgerApp).updateManager.setAppInForeground(false)
+    }
+
     override fun onResume() {
         super.onResume()
         refreshPermissions()
+        (application as LedgerApp).updateManager.onActivityResumed(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -182,11 +209,20 @@ class MainActivity : ComponentActivity() {
             openScreenshotCaptureState.value = true
             intent.removeExtra(EXTRA_OPEN_SCREENSHOT_CAPTURE)
         }
+
+        if (intent.getBooleanExtra(EXTRA_OPEN_UPDATE_SHEET, false)) {
+            val apkPath = intent.getStringExtra(EXTRA_UPDATE_APK_PATH)
+            openUpdateFromNotificationState.value = true to apkPath
+            intent.removeExtra(EXTRA_OPEN_UPDATE_SHEET)
+            intent.removeExtra(EXTRA_UPDATE_APK_PATH)
+        }
     }
 
     companion object {
         const val EXTRA_OPEN_EXPENSE_ID = "extra_open_expense_id"
         const val EXTRA_OPEN_SCREENSHOT_CAPTURE = "extra_open_screenshot_capture"
+        const val EXTRA_OPEN_UPDATE_SHEET = "extra_open_update_sheet"
+        const val EXTRA_UPDATE_APK_PATH = "extra_update_apk_path"
     }
 }
 
@@ -218,8 +254,13 @@ private fun LedgerAppRoot(
     deepLinkExpenseId: Long?,
     onClearDeepLinkExpense: () -> Unit,
     openScreenshotCapture: Boolean,
-    onClearOpenScreenshotCapture: () -> Unit
+    onClearOpenScreenshotCapture: () -> Unit,
+    openUpdateFromNotification: Pair<Boolean, String?>,
+    onClearOpenUpdateFromNotification: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val updateSnackbarHostState = remember { SnackbarHostState() }
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -227,6 +268,9 @@ private fun LedgerAppRoot(
     var pendingCreateDraft by remember { mutableStateOf<PendingExpenseDraft?>(null) }
 
     val settings by app.settingsRepository.settings.collectAsStateWithLifecycle()
+    val updateState by app.updateManager.state.collectAsStateWithLifecycle()
+    val updateSheetVisible by app.updateManager.sheetVisible.collectAsStateWithLifecycle()
+    val badgeRelease by app.updateManager.badgeRelease.collectAsStateWithLifecycle()
     val expensesOrNull by app.store.observeExpenses().collectAsStateWithLifecycle(initialValue = null)
     // 一旦进入首次启动引导，保持引导会话直到用户完成或跳过（防止在第二步保存 API Key 时被提前踢出）
     var onboardingSessionActive by rememberSaveable { mutableStateOf(false) }
@@ -282,6 +326,33 @@ private fun LedgerAppRoot(
             val targetId = deepLinkExpenseId
             onClearDeepLinkExpense()
             navController.navigate(Routes.detail(targetId)) { launchSingleTop = true }
+        }
+    }
+    LaunchedEffect(navReady) {
+        if (navReady) {
+            app.updateManager.maybeAutoCheckOnLaunch()
+        }
+    }
+    LaunchedEffect(navReady, openUpdateFromNotification) {
+        if (navReady && openUpdateFromNotification.first) {
+            val apkPath = openUpdateFromNotification.second
+            onClearOpenUpdateFromNotification()
+            app.updateManager.handleNotificationTap(context, apkPath)
+        }
+    }
+    LaunchedEffect(app.updateManager) {
+        app.updateManager.readySnackbarEvents.collect { release ->
+            val result = updateSnackbarHostState.showSnackbar(
+                message = "清记 ${release.displayTag} 已下载完成",
+                actionLabel = "立即安装",
+                duration = SnackbarDuration.Long
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                val outcome = app.updateManager.triggerInstall(context)
+                if (outcome !is AppUpdateManager.InstallTriggerOutcome.InstallerLaunched) {
+                    app.updateManager.openUpdateSheet()
+                }
+            }
         }
     }
 
@@ -432,6 +503,14 @@ private fun LedgerAppRoot(
                                 expenses = expenses,
                                 onOpenBatchImport = {
                                     navController.navigate(Routes.BATCH_IMPORT) { launchSingleTop = true }
+                                },
+                                updateState = updateState,
+                                badgeRelease = badgeRelease,
+                                onCheckUpdate = { app.updateManager.checkForUpdate(manual = true) },
+                                onOpenUpdateSheet = { app.updateManager.openUpdateSheet() },
+                                onTogglePreRelease = { enabled ->
+                                    app.settingsRepository.update { it.copy(includePreReleaseUpdates = enabled) }
+                                    app.updateManager.onPreReleaseChannelChanged(enabled)
                                 }
                             )
                         }
@@ -673,6 +752,9 @@ private fun LedgerAppRoot(
                                 icon = { Icon(Icons.Rounded.Insights, contentDescription = "统计") },
                                 label = { Text("统计") }
                             )
+                            val showSettingsUpdateBadge = badgeRelease != null ||
+                                updateState is AppUpdateUiState.Downloading ||
+                                updateState is AppUpdateUiState.ReadyToInstall
                             NavigationBarItem(
                                 selected = currentRoute == Routes.SETTINGS,
                                 onClick = {
@@ -682,7 +764,17 @@ private fun LedgerAppRoot(
                                         restoreState = true
                                     }
                                 },
-                                icon = { Icon(Icons.Rounded.Tune, contentDescription = "设置") },
+                                icon = {
+                                    BadgedBox(
+                                        badge = {
+                                            if (showSettingsUpdateBadge) {
+                                                Badge()
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Rounded.Tune, contentDescription = "设置")
+                                    }
+                                },
                                 label = { Text("设置") }
                             )
                         }
@@ -697,6 +789,49 @@ private fun LedgerAppRoot(
                     onDismiss = { showPermissionSheet = false }
                 )
             }
+
+            if (updateSheetVisible) {
+                AppUpdateSheet(
+                    state = updateState,
+                    onStartDownload = { app.updateManager.startDownload() },
+                    onCancelDownload = { app.updateManager.cancelDownload() },
+                    onMinimizeToBackground = { app.updateManager.minimizeToBackground() },
+                    onInstallNow = {
+                        when (val outcome = app.updateManager.triggerInstall(context)) {
+                            AppUpdateManager.InstallTriggerOutcome.InstallerLaunched -> {
+                                app.updateManager.dismissSheet()
+                            }
+                            AppUpdateManager.InstallTriggerOutcome.PermissionRequested -> {
+                                scope.launch {
+                                    updateSnackbarHostState.showSnackbar("请开启「安装未知应用」后返回继续安装")
+                                }
+                            }
+                            AppUpdateManager.InstallTriggerOutcome.FileMissing -> {
+                                scope.launch {
+                                    updateSnackbarHostState.showSnackbar("安装包缓存已失效，请重新下载")
+                                }
+                            }
+                            is AppUpdateManager.InstallTriggerOutcome.Failed -> {
+                                scope.launch {
+                                    updateSnackbarHostState.showSnackbar(outcome.reason)
+                                }
+                            }
+                        }
+                    },
+                    onRetryCheck = { app.updateManager.checkForUpdate(manual = true) },
+                    onIgnoreVersion = { app.updateManager.ignoreCurrentRelease() },
+                    onOpenInBrowser = { url -> AppUpdateInstaller.openInBrowser(context, url) },
+                    onDismiss = { app.updateManager.dismissSheet() }
+                )
+            }
+
+            SnackbarHost(
+                hostState = updateSnackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = if (isTopLevelRoute) 88.dp else 16.dp)
+            )
         }
     }
 }

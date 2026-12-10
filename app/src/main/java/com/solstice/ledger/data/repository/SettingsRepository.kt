@@ -60,7 +60,10 @@ class SettingsRepository(context: Context) {
             customPurchasePlatforms = decodeModelList(prefs.getString(KEY_CUSTOM_PLATFORMS, null)),
             customPaymentMethods = decodeModelList(prefs.getString(KEY_CUSTOM_PAYMENT_METHODS, null)),
             // 老用户迁移：从未写过该键但已保存过 API Key 的，视为已完成引导
-            onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, apiKey.isNotBlank())
+            onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, apiKey.isNotBlank()),
+            includePreReleaseUpdates = prefs.getBoolean(KEY_INCLUDE_PRERELEASE_UPDATES, false),
+            lastUpdateCheckAt = prefs.getLong(KEY_LAST_UPDATE_CHECK_AT, 0L).coerceAtLeast(0L),
+            ignoredUpdateTag = prefs.getString(KEY_IGNORED_UPDATE_TAG, null).orEmpty()
         )
     }
 
@@ -79,6 +82,9 @@ class SettingsRepository(context: Context) {
             .putString(KEY_CUSTOM_PLATFORMS, encodeModelList(s.customPurchasePlatforms))
             .putString(KEY_CUSTOM_PAYMENT_METHODS, encodeModelList(s.customPaymentMethods))
             .putBoolean(KEY_ONBOARDING_COMPLETED, s.onboardingCompleted)
+            .putBoolean(KEY_INCLUDE_PRERELEASE_UPDATES, s.includePreReleaseUpdates)
+            .putLong(KEY_LAST_UPDATE_CHECK_AT, s.lastUpdateCheckAt.coerceAtLeast(0L))
+            .putString(KEY_IGNORED_UPDATE_TAG, s.ignoredUpdateTag.trim())
             .apply()
     }
 
@@ -114,6 +120,9 @@ class SettingsRepository(context: Context) {
         private const val KEY_CUSTOM_PLATFORMS = "custom_purchase_platforms_json"
         private const val KEY_CUSTOM_PAYMENT_METHODS = "custom_payment_methods_json"
         private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
+        private const val KEY_INCLUDE_PRERELEASE_UPDATES = "include_prerelease_updates"
+        private const val KEY_LAST_UPDATE_CHECK_AT = "last_update_check_at"
+        private const val KEY_IGNORED_UPDATE_TAG = "ignored_update_tag"
 
         // 旧版迁移键
         private const val LEGACY_TEXT_PROTOCOL = "text_protocol"

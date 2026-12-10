@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -104,7 +105,11 @@ import com.solstice.ledger.domain.model.Expense
 import com.solstice.ledger.domain.model.LedgerTimeFormatters
 import com.solstice.ledger.domain.model.MemoryType
 import com.solstice.ledger.domain.model.UserMemory
+import com.solstice.ledger.domain.update.AppUpdateUiState
+import com.solstice.ledger.domain.update.AppVersionComparator
+import com.solstice.ledger.domain.update.ReleaseInfo
 import com.solstice.ledger.service.KeepAliveService
+import kotlin.math.roundToInt
 import com.solstice.ledger.service.NotificationPermissionHelper
 import com.solstice.ledger.service.PermissionStatus
 import com.solstice.ledger.ui.components.PermissionChecklistGroup
@@ -141,7 +146,12 @@ fun SettingsScreen(
     onTestMultimodalConnection: suspend (AiEndpointConfig) -> Result<String>,
     modifier: Modifier = Modifier,
     expenses: List<Expense> = emptyList(),
-    onOpenBatchImport: () -> Unit = {}
+    onOpenBatchImport: () -> Unit = {},
+    updateState: AppUpdateUiState = AppUpdateUiState.Idle,
+    badgeRelease: ReleaseInfo? = null,
+    onCheckUpdate: () -> Unit = {},
+    onOpenUpdateSheet: () -> Unit = {},
+    onTogglePreRelease: (Boolean) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -179,6 +189,8 @@ fun SettingsScreen(
                     settings = settings,
                     permissionStatus = permissionStatus,
                     memoryCount = memories.size,
+                    updateState = updateState,
+                    badgeRelease = badgeRelease,
                     onOpenPermissionSheet = onOpenPermissionSheet,
                     onOpenBatchImport = onOpenBatchImport,
                     onNavigate = { page = it }
@@ -229,7 +241,15 @@ fun SettingsScreen(
                 }
 
                 SettingsPage.ABOUT -> SettingsPageScaffold(title = target.title, onBack = goHome) {
-                    aboutPageContent(expenses = expenses)
+                    aboutPageContent(
+                        expenses = expenses,
+                        includePreRelease = settings.includePreReleaseUpdates,
+                        updateState = updateState,
+                        badgeRelease = badgeRelease,
+                        onCheckUpdate = onCheckUpdate,
+                        onOpenUpdateSheet = onOpenUpdateSheet,
+                        onTogglePreRelease = onTogglePreRelease
+                    )
                 }
             }
         }
@@ -339,6 +359,8 @@ private fun SettingsHome(
     settings: AiSettings,
     permissionStatus: PermissionStatus,
     memoryCount: Int,
+    updateState: AppUpdateUiState,
+    badgeRelease: ReleaseInfo?,
     onOpenPermissionSheet: () -> Unit,
     onOpenBatchImport: () -> Unit,
     onNavigate: (SettingsPage) -> Unit
@@ -346,6 +368,28 @@ private fun SettingsHome(
     val context = LocalContext.current
     val versionName = remember { readVersionName(context) }
     val needsCorePermission = settings.listenerEnabled && !permissionStatus.isCoreReady
+
+    val aboutSummary: String
+    val aboutHighlight: Boolean
+    when {
+        updateState is AppUpdateUiState.Downloading -> {
+            val pct = updateState.progressFraction?.let { "${(it * 100f).roundToInt()}%" } ?: "…"
+            aboutSummary = "下载中 $pct"
+            aboutHighlight = true
+        }
+        updateState is AppUpdateUiState.ReadyToInstall -> {
+            aboutSummary = "待安装 ${updateState.release.displayTag}"
+            aboutHighlight = true
+        }
+        badgeRelease != null -> {
+            aboutSummary = "发现 ${badgeRelease.displayTag}"
+            aboutHighlight = true
+        }
+        else -> {
+            aboutSummary = versionName
+            aboutHighlight = false
+        }
+    }
 
     val autoSummary = when {
         !settings.listenerEnabled -> "未开启"
@@ -413,7 +457,8 @@ private fun SettingsHome(
                 SettingsEntry(
                     icon = Icons.Rounded.Info,
                     title = SettingsPage.ABOUT.title,
-                    summary = versionName,
+                    summary = aboutSummary,
+                    isHighlight = aboutHighlight,
                     onClick = { onNavigate(SettingsPage.ABOUT) }
                 )
             }
@@ -458,10 +503,15 @@ private fun SettingsEntry(
     title: String,
     summary: String,
     onClick: () -> Unit,
-    isAlert: Boolean = false
+    isAlert: Boolean = false,
+    isHighlight: Boolean = false
 ) {
     val summaryColor by animateColorAsState(
-        targetValue = if (isAlert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        targetValue = when {
+            isAlert -> MaterialTheme.colorScheme.error
+            isHighlight -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        },
         animationSpec = LedgerMotion.fadeSpec(LedgerMotion.MEDIUM),
         label = "entry_summary_color"
     )
@@ -874,7 +924,15 @@ private fun ThemePaletteRow(
 // 关于
 // ---------------------------------------------------------------------------------------------
 
-private fun LazyListScope.aboutPageContent(expenses: List<Expense>) {
+private fun LazyListScope.aboutPageContent(
+    expenses: List<Expense>,
+    includePreRelease: Boolean,
+    updateState: AppUpdateUiState,
+    badgeRelease: ReleaseInfo?,
+    onCheckUpdate: () -> Unit,
+    onOpenUpdateSheet: () -> Unit,
+    onTogglePreRelease: (Boolean) -> Unit
+) {
     item(key = "about_header") {
         Column(
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
@@ -888,15 +946,133 @@ private fun LazyListScope.aboutPageContent(expenses: List<Expense>) {
             )
         }
     }
-    item(key = "about_stats") {
+    item(key = "about_update") {
         val context = LocalContext.current
         val versionName = remember { readVersionName(context) }
+        val displayVersion = remember(versionName) {
+            AppVersionComparator.normalizeTag(versionName).ifBlank { versionName }
+        }
+        val isChecking = updateState is AppUpdateUiState.Checking && updateState.manual
+
+        SettingsGroup {
+            AboutRow(title = "当前版本", value = displayVersion)
+            GroupDivider()
+            ListItem(
+                modifier = Modifier.clickable(enabled = !isChecking) {
+                    when (updateState) {
+                        is AppUpdateUiState.Available,
+                        is AppUpdateUiState.Downloading,
+                        is AppUpdateUiState.ReadyToInstall -> onOpenUpdateSheet()
+                        is AppUpdateUiState.Error -> {
+                            if (updateState.release != null) onOpenUpdateSheet() else onCheckUpdate()
+                        }
+                        else -> onCheckUpdate()
+                    }
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                headlineContent = { Text("检查更新") },
+                trailingContent = {
+                    when {
+                        isChecking -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    text = "检查中…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        updateState is AppUpdateUiState.Downloading -> {
+                            val pct = updateState.progressFraction?.let { "${(it * 100f).roundToInt()}%" } ?: "…"
+                            Text(
+                                text = "下载中 $pct",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        updateState is AppUpdateUiState.ReadyToInstall -> {
+                            Text(
+                                text = "安装 ${updateState.release.displayTag}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        updateState is AppUpdateUiState.Available -> {
+                            Text(
+                                text = "发现 ${updateState.release.displayTag}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        badgeRelease != null -> {
+                            Text(
+                                text = "发现 ${badgeRelease.displayTag}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        updateState is AppUpdateUiState.UpToDate -> {
+                            Text(
+                                text = "已是最新版本",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        updateState is AppUpdateUiState.Error -> {
+                            Text(
+                                text = "检查失败，点击重试",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+
+                        else -> {
+                            Text(
+                                text = "GitHub Releases",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            )
+            GroupDivider()
+            ListItem(
+                modifier = Modifier.toggleable(
+                    value = includePreRelease,
+                    role = Role.Switch,
+                    onValueChange = onTogglePreRelease
+                ),
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                headlineContent = { Text("接收测试版") },
+                supportingContent = { Text("包含 GitHub Pre-release 尝鲜版本") },
+                trailingContent = {
+                    Switch(
+                        checked = includePreRelease,
+                        onCheckedChange = null
+                    )
+                }
+            )
+        }
+    }
+    item(key = "about_stats") {
         val recordedDays = remember(expenses) {
             expenses.map { LedgerTimeFormatters.toLocalDate(it.occurredAt) }.distinct().size
         }
         SettingsGroup {
-            AboutRow(title = "版本", value = versionName)
-            GroupDivider()
             AboutRow(title = "记账天数", value = "$recordedDays 天")
             GroupDivider()
             AboutRow(title = "累计笔数", value = "${expenses.size} 笔")

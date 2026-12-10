@@ -34,10 +34,11 @@
 - **正常识别零原文留存**：结构化入库后不保留原始通知/短信文本或截图文件。
 - **断网/超时队列重试**：AI 接口异常时仅暂存至本地失败队列供手动一键重试，处理成功后立即物理删除暂存原文。
 
-### 5. 统计分析与 Material Design 3 体验
+### 5. 统计分析、版本更新与 Material Design 3 体验
 - **精简 3-Tab 架构**：**明细 / 统计 / 设置**，采用 Edge-to-Edge 沉浸布局、Material You 动态色与多套内置语义主题色板。
 - **明细与预算**：月度预算进度条与日均可花提示、左右滑动切换月份、左滑删除与 Snackbar 撤销、全文检索；详情页采用「先看后改」点击即编、自动保存。
 - **多维统计**：支持周 / 月 / 年视角，提供折线图、柱状图、月度热力图、分类 / 商户 / 单笔排行及年度 12 个月收支表，所有图表均支持点击下钻查看对应明细。
+- **应用内版本更新**：直连 GitHub Releases 检查更新（冷启动 24 小时冷却静默检查 +「设置 → 关于」随时手动检查，支持「接收测试版 Pre-release」通道切换与忽略指定版本）；MD3 底部抽屉展示格式化更新日志与下载进度，支持后台续传、同版本安装包本地缓存复用、`FileProvider` 拉起系统安装器以及浏览器下载兜底。
 - **视觉与交互规范**：详见 [DESIGN.md](./DESIGN.md)。
 
 ---
@@ -60,28 +61,34 @@
 app/src/main/java/com/solstice/ledger/
 ├── data/
 │   ├── db/            # Room 数据库、实体与 DAO（账单、凭证、记忆、失败队列等）
+│   ├── importing/     # 批量导入图片/长图切片与 PDF 预处理器
 │   ├── reminder/      # 合并窗口汇总提醒调度
-│   └── repository/    # LedgerStore 与 SettingsRepository
+│   ├── repository/    # LedgerStore 与 SettingsRepository
+│   └── update/        # GitHub Releases 更新检查、后台 APK 下载与 FileProvider 安装
 ├── domain/
 │   ├── agent/         # DeepSeek 自主记账 Agent 与 Tool Calling Schema
 │   ├── analytics/     # 周期统计计算与账单搜索引擎
 │   ├── capture/       # 应用目录、通知去重与本地关键词预过滤
+│   ├── importing/     # CSV/XLSX 零依赖解析、批内跨库判重与批量导入引擎
 │   ├── management/    # 账单编辑、合并、拆分与字段锁定管理
 │   ├── matching/      # 核心交易管线（TransactionPipeline）与候选筛选
 │   ├── memory/        # 用户记账习惯自学习模块
 │   ├── model/         # 领域模型、分类体系与金额/时间格式化
-│   └── recognition/   # 多协议接口解析（OpenAI / Gemini / Anthropic）与 AI 识别器
+│   ├── recognition/   # 多协议接口解析（OpenAI / Gemini / Anthropic）与 AI 识别器
+│   └── update/        # SemVer 版本比对、GitHub Release 解析与更新日志清洗
 ├── service/           # 通知监听、银行短信接收、前台保活与快捷磁贴服务
 └── ui/
     ├── capture/       # 手动记一笔与识图记账页
     ├── components/    # 通用 MD3 组件、动效组件与权限检查弹窗
-    ├── detail/        # 账单详情页与按项编辑底部抽屉
+    ├── detail/        # 账单详情页、新建确认页与按项编辑底部抽屉
     ├── home/          # 明细首页、月度预算弹窗与月份选择器
+    ├── importing/     # AI 批量导入选源、进度与审核页
     ├── onboarding/    # 首次启动 3 步引导页
     ├── search/        # 账单搜索页
     ├── settings/      # 设置首页、自动记账、AI 模型、记忆、外观与关于二级页
     ├── stats/         # 统计页、图表组件与下钻列表
-    └── theme/         # 颜色体系、语义色、字体、圆角与动效规范
+    ├── theme/         # 颜色体系、语义色、字体、圆角与动效规范
+    └── update/        # MD3 版本更新与进度安装底部抽屉
 ```
 
 ---
