@@ -82,6 +82,21 @@ object MoneyFormatters {
         if (value <= 0.0) return null
         return Math.round(value * 100.0)
     }
+
+    /**
+     * 解析允许为负数的商品单价（用于红包/满减等负价优惠抵扣项，例如 "-5" / "−5.00" -> -500L；0 返回 null）。
+     */
+    fun parseSignedMajorToMinor(input: String): Long? {
+        val cleaned = input.trim()
+            .replace(",", "")
+            .replace("¥", "")
+            .replace("￥", "")
+            .replace("−", "-")
+        if (cleaned.isEmpty() || cleaned == "-") return null
+        val value = cleaned.toDoubleOrNull() ?: return null
+        val minor = Math.round(value * 100.0)
+        return minor.takeIf { it != 0L }
+    }
 }
 
 object LedgerTimeFormatters {

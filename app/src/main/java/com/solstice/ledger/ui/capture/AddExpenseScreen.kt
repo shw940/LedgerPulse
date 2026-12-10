@@ -117,6 +117,7 @@ import com.solstice.ledger.ui.components.CurrencyDropdownMenu
 import com.solstice.ledger.ui.components.categoryAccentColors
 import com.solstice.ledger.ui.components.categoryIcon
 import com.solstice.ledger.ui.components.pressScaleEffect
+import com.solstice.ledger.ui.detail.PendingExpenseDraft
 import com.solstice.ledger.ui.theme.LedgerMotion
 import com.solstice.ledger.ui.theme.LedgerSemanticColors
 import kotlinx.coroutines.CancellationException
@@ -226,45 +227,7 @@ fun AddExpenseScreen(
     onClearSharedImages: () -> Unit,
     onBack: () -> Unit,
     onRecognizeScreenshots: suspend (images: List<ImagePayload>) -> ExtractedTransaction,
-    onCommitManual: suspend (
-        transactionType: TransactionType,
-        amountMinor: Long,
-        currency: String,
-        merchant: String,
-        categoryPrimary: String,
-        categorySecondary: String,
-        items: List<ExpenseItem>,
-        purchasePlatform: String,
-        paymentChannel: String,
-        fundingAccount: String,
-        orderNo: String,
-        note: String,
-        occurredAt: Long
-    ) -> Long,
-    onCommitScreenshot: suspend (
-        transactionType: TransactionType,
-        amountMinor: Long,
-        currency: String,
-        merchant: String,
-        categoryPrimary: String,
-        categorySecondary: String,
-        items: List<ExpenseItem>,
-        purchasePlatform: String,
-        paymentChannel: String,
-        fundingAccount: String,
-        orderNo: String,
-        note: String,
-        occurredAt: Long,
-        recognizerTag: String
-    ) -> Long,
-    onSavedManual: (
-        expenseId: Long,
-        transactionType: TransactionType,
-        amountMinor: Long,
-        currency: String,
-        occurredAt: Long
-    ) -> Unit,
-    onSavedFromPhotos: (Long) -> Unit
+    onProceedToConfirm: (PendingExpenseDraft) -> Unit
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -301,7 +264,6 @@ fun AddExpenseScreen(
     var recognizeJob by remember { mutableStateOf<Job?>(null) }
     var isRecognizing by remember { mutableStateOf(false) }
     var bannerState by remember { mutableStateOf<RecognizeBannerState?>(null) }
-    var isSaving by remember { mutableStateOf(false) }
     var autoPickerConsumed by remember { mutableStateOf(false) }
 
     var showCurrencyMenu by remember { mutableStateOf(false) }
@@ -399,13 +361,15 @@ fun AddExpenseScreen(
                         extracted.categorySecondary,
                         type = extracted.transactionType
                     )
+                    val resolvedCurrency = extracted.currency.ifBlank { "CNY" }.uppercase()
+                    val resolvedOccurredAt = extracted.occurredAt ?: occurredAt
                     transactionType = extracted.transactionType
                     categoryPrimary = normP
                     categorySecondary = normS
                     focusedPrimary = null
                     expression = MoneyFormatters.formatPlainNumber(extracted.amountMinor)
-                    currency = extracted.currency.ifBlank { "CNY" }.uppercase()
-                    extracted.occurredAt?.let { occurredAt = it }
+                    currency = resolvedCurrency
+                    occurredAt = resolvedOccurredAt
                     vlmMerchant = extracted.merchant.trim()
                     vlmPurchasePlatform = extracted.purchasePlatform.trim()
                     vlmPaymentChannel = extracted.paymentChannel.trim()
@@ -416,7 +380,27 @@ fun AddExpenseScreen(
                     recognizedFromPhotos = true
                     bannerState = RecognizeBannerState(
                         tone = RecognizeBannerTone.SUCCESS,
-                        message = "已识别${extracted.transactionType.label}，核对后点完成保存"
+                        message = "已识别${extracted.transactionType.label}，点下一步确认保存"
+                    )
+                    // 识图成功后不提前写库，直接带完整草稿进入确认页核对后保存
+                    onProceedToConfirm(
+                        PendingExpenseDraft(
+                            transactionType = extracted.transactionType,
+                            amountMinor = extracted.amountMinor,
+                            currency = resolvedCurrency,
+                            merchant = extracted.merchant.trim(),
+                            categoryPrimary = normP,
+                            categorySecondary = normS,
+                            items = extracted.items,
+                            purchasePlatform = extracted.purchasePlatform.trim(),
+                            paymentChannel = extracted.paymentChannel.trim(),
+                            fundingAccount = extracted.fundingAccount.trim(),
+                            orderNo = extracted.orderNo.trim(),
+                            note = "",
+                            occurredAt = resolvedOccurredAt,
+                            fromScreenshot = true,
+                            recognizerTag = extracted.recognizerTag
+                        )
                     )
                 }
             } catch (ce: CancellationException) {
@@ -457,55 +441,31 @@ fun AddExpenseScreen(
         }
     }
 
-    fun submitRecord() {
+    fun proceedToConfirm() {
         val parsedMinor = LedgerCalculator.evaluateToMinor(expression)
         if (parsedMinor == null) {
             scope.launch { snackbarHostState.showSnackbar("请输入大于 0 的金额") }
             return
         }
-        scope.launch {
-            isSaving = true
-            try {
-                if (recognizedFromPhotos) {
-                    val newId = onCommitScreenshot(
-                        transactionType,
-                        parsedMinor,
-                        currency,
-                        vlmMerchant,
-                        categoryPrimary,
-                        categorySecondary,
-                        vlmItems,
-                        vlmPurchasePlatform,
-                        vlmPaymentChannel,
-                        vlmFundingAccount,
-                        hiddenOrderNo,
-                        "",
-                        occurredAt,
-                        recognizerTag
-                    )
-                    onSavedFromPhotos(newId)
-                } else {
-                    val newId = onCommitManual(
-                        transactionType,
-                        parsedMinor,
-                        currency,
-                        "",
-                        categoryPrimary,
-                        categorySecondary,
-                        emptyList(),
-                        "",
-                        "",
-                        "",
-                        "",
-                        "",
-                        occurredAt
-                    )
-                    onSavedManual(newId, transactionType, parsedMinor, currency, occurredAt)
-                }
-            } finally {
-                isSaving = false
-            }
-        }
+        onProceedToConfirm(
+            PendingExpenseDraft(
+                transactionType = transactionType,
+                amountMinor = parsedMinor,
+                currency = currency,
+                merchant = if (recognizedFromPhotos) vlmMerchant else "",
+                categoryPrimary = categoryPrimary,
+                categorySecondary = categorySecondary,
+                items = if (recognizedFromPhotos) vlmItems else emptyList(),
+                purchasePlatform = if (recognizedFromPhotos) vlmPurchasePlatform else "",
+                paymentChannel = if (recognizedFromPhotos) vlmPaymentChannel else "",
+                fundingAccount = if (recognizedFromPhotos) vlmFundingAccount else "",
+                orderNo = if (recognizedFromPhotos) hiddenOrderNo else "",
+                note = "",
+                occurredAt = occurredAt,
+                fromScreenshot = recognizedFromPhotos,
+                recognizerTag = if (recognizedFromPhotos) recognizerTag else ""
+            )
+        )
     }
 
     val zone = ZoneId.systemDefault()
@@ -556,7 +516,7 @@ fun AddExpenseScreen(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
                         },
-                        enabled = !isRecognizing && !isSaving,
+                        enabled = !isRecognizing,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         modifier = Modifier.padding(end = 8.dp)
                     ) {
@@ -857,7 +817,7 @@ fun AddExpenseScreen(
 
                     // Pixel 风格胶囊数字键盘
                     val hasOp = LedgerCalculator.hasPendingOperator(expression)
-                    val canSubmit = !isSaving && LedgerCalculator.evaluateToMinor(expression) != null
+                    val canSubmit = !isRecognizing && LedgerCalculator.evaluateToMinor(expression) != null
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -914,7 +874,7 @@ fun AddExpenseScreen(
                                 expression = LedgerCalculator.backspace(expression)
                             }
                             KeypadSubmitKey(
-                                label = if (isSaving) "..." else if (hasOp) "=" else "完成",
+                                label = if (hasOp) "=" else "下一步",
                                 enabled = hasOp || canSubmit,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
@@ -927,7 +887,7 @@ fun AddExpenseScreen(
                                             scope.launch { snackbarHostState.showSnackbar("算式结果需大于 0") }
                                         }
                                     } else {
-                                        submitRecord()
+                                        proceedToConfirm()
                                     }
                                 }
                             )

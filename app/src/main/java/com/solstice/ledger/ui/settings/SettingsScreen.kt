@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -139,7 +140,8 @@ fun SettingsScreen(
     onFetchModels: suspend (AiEndpointConfig) -> Result<List<String>>,
     onTestMultimodalConnection: suspend (AiEndpointConfig) -> Result<String>,
     modifier: Modifier = Modifier,
-    expenses: List<Expense> = emptyList()
+    expenses: List<Expense> = emptyList(),
+    onOpenBatchImport: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -178,6 +180,7 @@ fun SettingsScreen(
                     permissionStatus = permissionStatus,
                     memoryCount = memories.size,
                     onOpenPermissionSheet = onOpenPermissionSheet,
+                    onOpenBatchImport = onOpenBatchImport,
                     onNavigate = { page = it }
                 )
 
@@ -337,6 +340,7 @@ private fun SettingsHome(
     permissionStatus: PermissionStatus,
     memoryCount: Int,
     onOpenPermissionSheet: () -> Unit,
+    onOpenBatchImport: () -> Unit,
     onNavigate: (SettingsPage) -> Unit
 ) {
     val context = LocalContext.current
@@ -385,6 +389,13 @@ private fun SettingsHome(
                     title = SettingsPage.MEMORY.title,
                     summary = if (memoryCount == 0) "暂无" else "$memoryCount 条",
                     onClick = { onNavigate(SettingsPage.MEMORY) }
+                )
+                GroupDivider(startIndent = EntryDividerIndent)
+                SettingsEntry(
+                    icon = Icons.Rounded.UploadFile,
+                    title = "批量导入",
+                    summary = "图片 · CSV · Excel · PDF",
+                    onClick = onOpenBatchImport
                 )
             }
         }

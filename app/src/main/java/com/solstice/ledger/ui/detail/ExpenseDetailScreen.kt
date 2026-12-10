@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.CurrencyExchange
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LocalMall
+import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Schedule
@@ -44,6 +46,8 @@ import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -141,7 +145,36 @@ private data class DetailDraft(
             note = expense.note,
             occurredAt = expense.occurredAt
         )
+
+        fun fromPending(draft: PendingExpenseDraft): DetailDraft = DetailDraft(
+            type = draft.transactionType,
+            amountMinor = draft.amountMinor,
+            currency = draft.currency,
+            merchant = draft.merchant,
+            categoryPrimary = draft.categoryPrimary,
+            categorySecondary = draft.categorySecondary,
+            items = draft.items,
+            purchasePlatform = draft.purchasePlatform,
+            paymentMethod = draft.fundingAccount.ifBlank { draft.paymentChannel },
+            note = draft.note,
+            occurredAt = draft.occurredAt
+        )
     }
+
+    fun applyToPending(base: PendingExpenseDraft): PendingExpenseDraft = base.copy(
+        transactionType = type,
+        amountMinor = amountMinor,
+        currency = currency,
+        merchant = merchant,
+        categoryPrimary = categoryPrimary,
+        categorySecondary = categorySecondary,
+        items = items,
+        purchasePlatform = purchasePlatform,
+        paymentChannel = "",
+        fundingAccount = paymentMethod,
+        note = note,
+        occurredAt = occurredAt
+    )
 }
 
 private val receiptDateFormatter: DateTimeFormatter =
@@ -326,262 +359,49 @@ fun ExpenseDetailScreen(
         }
 
         val locked = expense.userLockedFields
-
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp)
-        ) {
-            // 分组 1：收据头（基础信息总览）——金额只在这里出现一次
-            item(key = "receipt") {
-                ReceiptHeader(
-                    draft = current,
-                    isRefunded = expense.isRefunded,
-                    refundedAmountMinor = expense.refundedAmountMinor,
-                    onAmountClick = { activeEditor = DetailEditor.AMOUNT }
-                )
-            }
-
-            // 分组 2：基本信息
-            item(key = "basic") {
-                DetailGroup(title = "基本信息") {
-                    DetailFieldRow(
-                        icon = Icons.Rounded.SwapVert,
-                        label = "类型",
-                        value = current.type.label,
-                        onClick = { activeEditor = DetailEditor.TYPE }
-                    )
-                    GroupDivider()
-                    DetailFieldRow(
-                        icon = Icons.Rounded.Category,
-                        label = "分类",
-                        value = current.categoryLabel,
-                        locked = ExpenseField.CATEGORY in locked,
-                        onClick = { activeEditor = DetailEditor.CATEGORY }
-                    )
-                    GroupDivider()
-                    DetailFieldRow(
-                        icon = Icons.Rounded.Schedule,
-                        label = "时间",
-                        value = formatReceiptDateTime(current.occurredAt),
-                        locked = ExpenseField.OCCURRED_AT in locked,
-                        onClick = { activeEditor = DetailEditor.DATE_TIME }
-                    )
-                    GroupDivider()
-                    Box {
-                        DetailFieldRow(
-                            icon = Icons.Rounded.CurrencyExchange,
-                            label = "币种",
-                            value = currencyDisplay(current.currency),
-                            onClick = { showCurrencyMenu = true }
-                        )
-                        Box(modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp)) {
-                            CurrencyDropdownMenu(
-                                expanded = showCurrencyMenu,
-                                selectedCode = current.currency,
-                                onSelect = { code -> commit { it.copy(currency = code) } },
-                                onDismissRequest = { showCurrencyMenu = false }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 分组 3：商品信息
-            item(key = "items") {
-                DetailGroup(title = "商品信息") {
-                    ItemsGroupContent(
-                        items = current.items,
-                        currency = current.currency,
-                        locked = ExpenseField.ITEM_SUMMARY in locked,
-                        onEditItems = {
-                            appendEmptyItemRow = false
-                            activeEditor = DetailEditor.ITEMS
-                        },
-                        onAddItem = {
-                            appendEmptyItemRow = true
-                            activeEditor = DetailEditor.ITEMS
-                        }
-                    )
-                }
-            }
-
-            // 分组 4：支付信息
-            item(key = "payment") {
-                DetailGroup(title = "支付信息") {
-                    DetailFieldRow(
-                        icon = Icons.Rounded.Storefront,
-                        label = "商户",
-                        value = displayMerchant(current, locked),
-                        locked = ExpenseField.MERCHANT in locked,
-                        onClick = { activeEditor = DetailEditor.MERCHANT }
-                    )
-                    GroupDivider()
-                    DetailFieldRow(
-                        icon = Icons.Rounded.LocalMall,
-                        label = "购买平台",
-                        value = current.purchasePlatform,
-                        locked = ExpenseField.PURCHASE_PLATFORM in locked,
-                        onClick = { activeEditor = DetailEditor.PLATFORM }
-                    )
-                    GroupDivider()
-                    DetailFieldRow(
-                        icon = Icons.Rounded.AccountBalanceWallet,
-                        label = "支付方式",
-                        value = current.paymentMethod,
-                        locked = ExpenseField.FUNDING_ACCOUNT in locked,
-                        onClick = { activeEditor = DetailEditor.METHOD }
-                    )
-                }
-            }
-
-            // 分组 5：备注信息
-            item(key = "note") {
-                DetailGroup(title = "备注信息") {
-                    if (current.note.isBlank()) {
-                        ActionRow(
-                            text = "添加备注",
-                            onClick = { activeEditor = DetailEditor.NOTE }
-                        )
-                    } else {
-                        ListItem(
-                            modifier = Modifier.clickable(onClickLabel = "编辑备注") {
-                                activeEditor = DetailEditor.NOTE
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            leadingContent = {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Notes,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            headlineContent = {
-                                AnimatedFieldValue(value = current.note, maxLines = Int.MAX_VALUE)
-                            }
-                        )
-                    }
-                }
-            }
-        }
+        DetailContentList(
+            current = current,
+            locked = locked,
+            isRefunded = expense.isRefunded,
+            refundedAmountMinor = expense.refundedAmountMinor,
+            showCurrencyMenu = showCurrencyMenu,
+            onShowCurrencyMenuChange = { showCurrencyMenu = it },
+            onSelectCurrency = { code -> commit { it.copy(currency = code) } },
+            onOpenEditor = { editor, appendRow ->
+                appendEmptyItemRow = appendRow
+                activeEditor = editor
+            },
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = innerPadding.calculateTopPadding() + 4.dp,
+                bottom = innerPadding.calculateBottomPadding() + 32.dp
+            )
+        )
     }
 
     // ───────────── 单字段编辑抽屉 ─────────────
     val editingDraft = draft
     if (expense != null && editingDraft != null) {
-        when (activeEditor) {
-            DetailEditor.AMOUNT -> AmountEditSheet(
-                initialAmountMinor = editingDraft.amountMinor,
-                initialCurrency = editingDraft.currency,
-                onConfirm = { minor, code -> commit { it.copy(amountMinor = minor, currency = code) } },
-                onDismiss = { activeEditor = null }
-            )
-
-            DetailEditor.TYPE -> SingleChoiceSheet(
-                title = "类型",
-                options = TransactionType.entries.map { it.label },
-                selected = editingDraft.type.label,
-                onSelect = { label ->
-                    val newType = TransactionType.entries.first { it.label == label }
-                    if (newType != editingDraft.type) {
-                        val categoryStillValid =
-                            editingDraft.categoryPrimary in CategoryTaxonomy.categoriesFor(newType)
-                        commit {
-                            if (categoryStillValid) {
-                                it.copy(type = newType)
-                            } else {
-                                it.copy(
-                                    type = newType,
-                                    categoryPrimary = CategoryTaxonomy.defaultCategory(newType),
-                                    categorySecondary = ""
-                                )
-                            }
-                        }
-                        // 原分类不属于新类型时，紧接着让用户重新选分类
-                        if (!categoryStillValid) followUpEditor = DetailEditor.CATEGORY
-                    }
-                },
-                onDismiss = {
-                    activeEditor = followUpEditor
-                    followUpEditor = null
-                }
-            )
-
-            DetailEditor.CATEGORY -> CategoryPickerSheet(
-                type = editingDraft.type,
-                initialPrimary = editingDraft.categoryPrimary,
-                initialSecondary = editingDraft.categorySecondary,
-                onCommit = { p, s -> commit { it.copy(categoryPrimary = p, categorySecondary = s) } },
-                onDismiss = { activeEditor = null }
-            )
-
-            DetailEditor.DATE_TIME -> DateTimeEditDialogs(
-                epochMillis = editingDraft.occurredAt,
-                onConfirm = { millis -> commit { it.copy(occurredAt = millis) } },
-                onDismiss = { activeEditor = null }
-            )
-
-            DetailEditor.MERCHANT -> {
-                val shown = displayMerchant(editingDraft, expense.userLockedFields)
-                TextEditSheet(
-                    title = "商户",
-                    initialValue = shown,
-                    placeholder = "如：瑞幸咖啡、楼下便利店",
-                    singleLine = true,
-                    onConfirm = { text ->
-                        if (text != shown) commit { it.copy(merchant = text) }
-                    },
-                    onDismiss = { activeEditor = null }
-                )
+        DetailFieldEditorSheets(
+            activeEditor = activeEditor,
+            editingDraft = editingDraft,
+            locked = expense.userLockedFields,
+            appendEmptyItemRow = appendEmptyItemRow,
+            customPurchasePlatforms = customPurchasePlatforms,
+            customPaymentMethods = customPaymentMethods,
+            onAddCustomPlatform = onAddCustomPlatform,
+            onRemoveCustomPlatform = onRemoveCustomPlatform,
+            onAddCustomPaymentMethod = onAddCustomPaymentMethod,
+            onRemoveCustomPaymentMethod = onRemoveCustomPaymentMethod,
+            onCommit = ::commit,
+            onDismiss = { activeEditor = null },
+            onFollowUpEditor = { followUpEditor = it },
+            consumeFollowUpOnTypeDismiss = {
+                activeEditor = followUpEditor
+                followUpEditor = null
             }
-
-            DetailEditor.PLATFORM -> OptionLibraryBottomSheet(
-                title = "购买平台",
-                subtitle = null,
-                defaultOptions = PaymentOptionDefaults.defaultPurchasePlatforms,
-                customOptions = customPurchasePlatforms,
-                selectedValue = editingDraft.purchasePlatform,
-                inputPlaceholder = "添加平台，如：山姆App",
-                onSelect = { chosen -> commit { it.copy(purchasePlatform = chosen) } },
-                onAddCustom = onAddCustomPlatform,
-                onRemoveCustom = onRemoveCustomPlatform,
-                onDismiss = { activeEditor = null }
-            )
-
-            DetailEditor.METHOD -> OptionLibraryBottomSheet(
-                title = "支付方式",
-                subtitle = "按实际扣款账户选择，如微信绑卡支付请选对应银行卡",
-                defaultOptions = PaymentOptionDefaults.defaultPaymentMethods,
-                customOptions = customPaymentMethods,
-                selectedValue = editingDraft.paymentMethod,
-                inputPlaceholder = "添加方式，如：招行尾号1234",
-                onSelect = { chosen -> commit { it.copy(paymentMethod = chosen) } },
-                onAddCustom = onAddCustomPaymentMethod,
-                onRemoveCustom = onRemoveCustomPaymentMethod,
-                onDismiss = { activeEditor = null }
-            )
-
-            DetailEditor.ITEMS -> ItemsEditSheet(
-                initialItems = editingDraft.items,
-                appendEmptyRow = appendEmptyItemRow,
-                currency = editingDraft.currency,
-                onConfirm = { newItems -> commit { it.copy(items = newItems) } },
-                onDismiss = { activeEditor = null }
-            )
-
-            DetailEditor.NOTE -> TextEditSheet(
-                title = "备注",
-                initialValue = editingDraft.note,
-                placeholder = "消费说明、同行人或报销备注",
-                singleLine = false,
-                onConfirm = { text -> commit { it.copy(note = text) } },
-                onDismiss = { activeEditor = null }
-            )
-
-            null -> Unit
-        }
+        )
     }
 
     if (showDeleteDialog) {
@@ -629,6 +449,451 @@ fun ExpenseDetailScreen(
             },
             onDismiss = { showMergeSheet = false }
         )
+    }
+}
+
+/**
+ * 新建记账第 2 步「草稿确认页」（手动记账与识图记账统一入口）：
+ * - 复用详情页完全一致的收据头与 4 组只读档案；
+ * - 所有字段改动仅更新内存草稿，不提前写库；点左上角返回零脏数据；
+ * - 点击底部「保存记录」后才真正写入数据库并回流首页。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CreateExpenseConfirmScreen(
+    pendingDraft: PendingExpenseDraft?,
+    customPurchasePlatforms: List<String>,
+    customPaymentMethods: List<String>,
+    onAddCustomPlatform: (String) -> Unit,
+    onRemoveCustomPlatform: (String) -> Unit,
+    onAddCustomPaymentMethod: (String) -> Unit,
+    onRemoveCustomPaymentMethod: (String) -> Unit,
+    onDraftChange: (PendingExpenseDraft) -> Unit,
+    onBack: () -> Unit,
+    onCommitDraft: suspend (PendingExpenseDraft) -> Unit
+) {
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+
+    var activeEditor by remember { mutableStateOf<DetailEditor?>(null) }
+    var appendEmptyItemRow by remember { mutableStateOf(false) }
+    var followUpEditor by remember { mutableStateOf<DetailEditor?>(null) }
+    var showCurrencyMenu by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+
+    val detailDraft = remember(pendingDraft) { pendingDraft?.let(DetailDraft::fromPending) }
+
+    fun updateDraft(transform: (DetailDraft) -> DetailDraft) {
+        val base = pendingDraft ?: return
+        val current = DetailDraft.fromPending(base)
+        val next = transform(current)
+        if (next != current) {
+            onDraftChange(next.applyToPending(base))
+        }
+    }
+
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.surface,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = { Text("确认账单") },
+                navigationIcon = {
+                    IconButton(onClick = onBack, enabled = !isSaving) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer
+                ),
+                scrollBehavior = scrollBehavior
+            )
+        },
+        bottomBar = {
+            if (pendingDraft != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (isSaving) return@Button
+                                isSaving = true
+                                scope.launch {
+                                    try {
+                                        onCommitDraft(pendingDraft)
+                                    } catch (ce: CancellationException) {
+                                        throw ce
+                                    } catch (e: Exception) {
+                                        isSaving = false
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        snackbarHostState.showSnackbar("保存失败：${e.message ?: "请重试"}")
+                                    }
+                                }
+                            },
+                            enabled = !isSaving && pendingDraft.amountMinor > 0L,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                        ) {
+                            if (isSaving) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("正在保存...")
+                            } else {
+                                Text("保存记录")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        if (detailDraft == null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "草稿已失效",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            return@Scaffold
+        }
+
+        DetailContentList(
+            current = detailDraft,
+            locked = emptySet(),
+            isRefunded = false,
+            refundedAmountMinor = 0L,
+            showCurrencyMenu = showCurrencyMenu,
+            onShowCurrencyMenuChange = { showCurrencyMenu = it },
+            onSelectCurrency = { code -> updateDraft { it.copy(currency = code) } },
+            onOpenEditor = { editor, appendRow ->
+                appendEmptyItemRow = appendRow
+                activeEditor = editor
+            },
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = innerPadding.calculateTopPadding() + 4.dp,
+                bottom = innerPadding.calculateBottomPadding() + 24.dp
+            )
+        )
+    }
+
+    if (detailDraft != null) {
+        DetailFieldEditorSheets(
+            activeEditor = activeEditor,
+            editingDraft = detailDraft,
+            locked = emptySet(),
+            appendEmptyItemRow = appendEmptyItemRow,
+            customPurchasePlatforms = customPurchasePlatforms,
+            customPaymentMethods = customPaymentMethods,
+            onAddCustomPlatform = onAddCustomPlatform,
+            onRemoveCustomPlatform = onRemoveCustomPlatform,
+            onAddCustomPaymentMethod = onAddCustomPaymentMethod,
+            onRemoveCustomPaymentMethod = onRemoveCustomPaymentMethod,
+            onCommit = ::updateDraft,
+            onDismiss = { activeEditor = null },
+            onFollowUpEditor = { followUpEditor = it },
+            consumeFollowUpOnTypeDismiss = {
+                activeEditor = followUpEditor
+                followUpEditor = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun DetailContentList(
+    current: DetailDraft,
+    locked: Set<ExpenseField>,
+    isRefunded: Boolean,
+    refundedAmountMinor: Long,
+    showCurrencyMenu: Boolean,
+    onShowCurrencyMenuChange: (Boolean) -> Unit,
+    onSelectCurrency: (String) -> Unit,
+    onOpenEditor: (DetailEditor, appendEmptyItemRow: Boolean) -> Unit,
+    contentPadding: PaddingValues
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(24.dp)
+    ) {
+        // 分组 1：收据头（基础信息总览）——金额只在这里出现一次
+        item(key = "receipt") {
+            ReceiptHeader(
+                draft = current,
+                isRefunded = isRefunded,
+                refundedAmountMinor = refundedAmountMinor,
+                onAmountClick = { onOpenEditor(DetailEditor.AMOUNT, false) }
+            )
+        }
+
+        // 分组 2：基本信息
+        item(key = "basic") {
+            DetailGroup(title = "基本信息") {
+                DetailFieldRow(
+                    icon = Icons.Rounded.SwapVert,
+                    label = "类型",
+                    value = current.type.label,
+                    onClick = { onOpenEditor(DetailEditor.TYPE, false) }
+                )
+                GroupDivider()
+                DetailFieldRow(
+                    icon = Icons.Rounded.Category,
+                    label = "分类",
+                    value = current.categoryLabel,
+                    locked = ExpenseField.CATEGORY in locked,
+                    onClick = { onOpenEditor(DetailEditor.CATEGORY, false) }
+                )
+                GroupDivider()
+                DetailFieldRow(
+                    icon = Icons.Rounded.Schedule,
+                    label = "时间",
+                    value = formatReceiptDateTime(current.occurredAt),
+                    locked = ExpenseField.OCCURRED_AT in locked,
+                    onClick = { onOpenEditor(DetailEditor.DATE_TIME, false) }
+                )
+                GroupDivider()
+                Box {
+                    DetailFieldRow(
+                        icon = Icons.Rounded.CurrencyExchange,
+                        label = "币种",
+                        value = currencyDisplay(current.currency),
+                        onClick = { onShowCurrencyMenuChange(true) }
+                    )
+                    Box(modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp)) {
+                        CurrencyDropdownMenu(
+                            expanded = showCurrencyMenu,
+                            selectedCode = current.currency,
+                            onSelect = onSelectCurrency,
+                            onDismissRequest = { onShowCurrencyMenuChange(false) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 分组 3：商品信息
+        item(key = "items") {
+            DetailGroup(title = "商品信息") {
+                ItemsGroupContent(
+                    items = current.items,
+                    currency = current.currency,
+                    locked = ExpenseField.ITEM_SUMMARY in locked,
+                    onEditItems = { onOpenEditor(DetailEditor.ITEMS, false) },
+                    onAddItem = { onOpenEditor(DetailEditor.ITEMS, true) }
+                )
+            }
+        }
+
+        // 分组 4：支付信息
+        item(key = "payment") {
+            DetailGroup(title = "支付信息") {
+                DetailFieldRow(
+                    icon = Icons.Rounded.Storefront,
+                    label = "商户",
+                    value = displayMerchant(current, locked),
+                    locked = ExpenseField.MERCHANT in locked,
+                    onClick = { onOpenEditor(DetailEditor.MERCHANT, false) }
+                )
+                GroupDivider()
+                DetailFieldRow(
+                    icon = Icons.Rounded.LocalMall,
+                    label = "购买平台",
+                    value = current.purchasePlatform,
+                    locked = ExpenseField.PURCHASE_PLATFORM in locked,
+                    onClick = { onOpenEditor(DetailEditor.PLATFORM, false) }
+                )
+                GroupDivider()
+                DetailFieldRow(
+                    icon = Icons.Rounded.AccountBalanceWallet,
+                    label = "支付方式",
+                    value = current.paymentMethod,
+                    locked = ExpenseField.FUNDING_ACCOUNT in locked,
+                    onClick = { onOpenEditor(DetailEditor.METHOD, false) }
+                )
+            }
+        }
+
+        // 分组 5：备注信息
+        item(key = "note") {
+            DetailGroup(title = "备注信息") {
+                if (current.note.isBlank()) {
+                    ActionRow(
+                        text = "添加备注",
+                        onClick = { onOpenEditor(DetailEditor.NOTE, false) }
+                    )
+                } else {
+                    ListItem(
+                        modifier = Modifier.clickable(onClickLabel = "编辑备注") {
+                            onOpenEditor(DetailEditor.NOTE, false)
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        leadingContent = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Notes,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        headlineContent = {
+                            AnimatedFieldValue(value = current.note, maxLines = Int.MAX_VALUE)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailFieldEditorSheets(
+    activeEditor: DetailEditor?,
+    editingDraft: DetailDraft,
+    locked: Set<ExpenseField>,
+    appendEmptyItemRow: Boolean,
+    customPurchasePlatforms: List<String>,
+    customPaymentMethods: List<String>,
+    onAddCustomPlatform: (String) -> Unit,
+    onRemoveCustomPlatform: (String) -> Unit,
+    onAddCustomPaymentMethod: (String) -> Unit,
+    onRemoveCustomPaymentMethod: (String) -> Unit,
+    onCommit: ((DetailDraft) -> DetailDraft) -> Unit,
+    onDismiss: () -> Unit,
+    onFollowUpEditor: (DetailEditor) -> Unit,
+    consumeFollowUpOnTypeDismiss: () -> Unit
+) {
+    when (activeEditor) {
+        DetailEditor.AMOUNT -> AmountEditSheet(
+            initialAmountMinor = editingDraft.amountMinor,
+            initialCurrency = editingDraft.currency,
+            onConfirm = { minor, code -> onCommit { it.copy(amountMinor = minor, currency = code) } },
+            onDismiss = onDismiss
+        )
+
+        DetailEditor.TYPE -> SingleChoiceSheet(
+            title = "类型",
+            options = TransactionType.entries.map { it.label },
+            selected = editingDraft.type.label,
+            onSelect = { label ->
+                val newType = TransactionType.entries.first { it.label == label }
+                if (newType != editingDraft.type) {
+                    val categoryStillValid =
+                        editingDraft.categoryPrimary in CategoryTaxonomy.categoriesFor(newType)
+                    onCommit {
+                        if (categoryStillValid) {
+                            it.copy(type = newType)
+                        } else {
+                            it.copy(
+                                type = newType,
+                                categoryPrimary = CategoryTaxonomy.defaultCategory(newType),
+                                categorySecondary = ""
+                            )
+                        }
+                    }
+                    if (!categoryStillValid) onFollowUpEditor(DetailEditor.CATEGORY)
+                }
+            },
+            onDismiss = consumeFollowUpOnTypeDismiss
+        )
+
+        DetailEditor.CATEGORY -> CategoryPickerSheet(
+            type = editingDraft.type,
+            initialPrimary = editingDraft.categoryPrimary,
+            initialSecondary = editingDraft.categorySecondary,
+            onCommit = { p, s -> onCommit { it.copy(categoryPrimary = p, categorySecondary = s) } },
+            onDismiss = onDismiss
+        )
+
+        DetailEditor.DATE_TIME -> DateTimeEditDialogs(
+            epochMillis = editingDraft.occurredAt,
+            onConfirm = { millis -> onCommit { it.copy(occurredAt = millis) } },
+            onDismiss = onDismiss
+        )
+
+        DetailEditor.MERCHANT -> {
+            val shown = displayMerchant(editingDraft, locked)
+            TextEditSheet(
+                title = "商户",
+                initialValue = shown,
+                placeholder = "如：瑞幸咖啡、楼下便利店",
+                singleLine = true,
+                onConfirm = { text ->
+                    if (text != shown) onCommit { it.copy(merchant = text) }
+                },
+                onDismiss = onDismiss
+            )
+        }
+
+        DetailEditor.PLATFORM -> OptionLibraryBottomSheet(
+            title = "购买平台",
+            subtitle = null,
+            defaultOptions = PaymentOptionDefaults.defaultPurchasePlatforms,
+            customOptions = customPurchasePlatforms,
+            selectedValue = editingDraft.purchasePlatform,
+            inputPlaceholder = "添加平台，如：山姆App",
+            onSelect = { chosen -> onCommit { it.copy(purchasePlatform = chosen) } },
+            onAddCustom = onAddCustomPlatform,
+            onRemoveCustom = onRemoveCustomPlatform,
+            onDismiss = onDismiss
+        )
+
+        DetailEditor.METHOD -> OptionLibraryBottomSheet(
+            title = "支付方式",
+            subtitle = "按实际扣款账户选择，如微信绑卡支付请选对应银行卡",
+            defaultOptions = PaymentOptionDefaults.defaultPaymentMethods,
+            customOptions = customPaymentMethods,
+            selectedValue = editingDraft.paymentMethod,
+            inputPlaceholder = "添加方式，如：招行尾号1234",
+            onSelect = { chosen -> onCommit { it.copy(paymentMethod = chosen) } },
+            onAddCustom = onAddCustomPaymentMethod,
+            onRemoveCustom = onRemoveCustomPaymentMethod,
+            onDismiss = onDismiss
+        )
+
+        DetailEditor.ITEMS -> ItemsEditSheet(
+            initialItems = editingDraft.items,
+            appendEmptyRow = appendEmptyItemRow,
+            currency = editingDraft.currency,
+            onConfirm = { newItems -> onCommit { it.copy(items = newItems) } },
+            onDismiss = onDismiss
+        )
+
+        DetailEditor.NOTE -> TextEditSheet(
+            title = "备注",
+            initialValue = editingDraft.note,
+            placeholder = "消费说明、同行人或报销备注",
+            singleLine = false,
+            onConfirm = { text -> onCommit { it.copy(note = text) } },
+            onDismiss = onDismiss
+        )
+
+        null -> Unit
     }
 }
 
@@ -880,9 +1145,12 @@ private fun ItemsGroupContent(
     onEditItems: () -> Unit,
     onAddItem: () -> Unit
 ) {
+    val firstNonDiscountIdx = items.indexOfFirst { !it.isDiscount }
+    val discountColor = LedgerSemanticColors.income()
     items.forEachIndexed { index, item ->
         val qty = item.quantity.coerceAtLeast(1)
         val price = item.unitPriceMinor
+        val isDiscount = item.isDiscount
         val meta = when {
             qty > 1 && price != null -> "×$qty · ${MoneyFormatters.formatAmount(price, currency)}"
             qty > 1 -> "×$qty"
@@ -892,8 +1160,14 @@ private fun ItemsGroupContent(
             modifier = Modifier.clickable(onClickLabel = "编辑商品", onClick = onEditItems),
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             leadingContent = {
-                if (index == 0) {
-                    Box {
+                when {
+                    isDiscount -> Icon(
+                        imageVector = Icons.Rounded.LocalOffer,
+                        contentDescription = "优惠抵扣",
+                        tint = discountColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    index == firstNonDiscountIdx || (firstNonDiscountIdx < 0 && index == 0) -> Box {
                         Icon(
                             imageVector = Icons.Rounded.ShoppingBag,
                             contentDescription = null,
@@ -910,12 +1184,16 @@ private fun ItemsGroupContent(
                             )
                         }
                     }
-                } else {
-                    Spacer(Modifier.size(24.dp))
+                    else -> Spacer(Modifier.size(24.dp))
                 }
             },
             headlineContent = {
-                Text(text = item.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = item.name,
+                    color = if (isDiscount) discountColor else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             },
             supportingContent = meta?.let { { Text(it) } },
             trailingContent = price?.let {
@@ -923,7 +1201,7 @@ private fun ItemsGroupContent(
                     Text(
                         text = MoneyFormatters.formatAmount(it * qty, currency),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = if (isDiscount) discountColor else MaterialTheme.colorScheme.onSurface
                     )
                 }
             }

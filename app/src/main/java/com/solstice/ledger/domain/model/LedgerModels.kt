@@ -24,7 +24,8 @@ enum class EvidenceSourceType(val label: String) {
     NOTIFICATION("系统通知"),
     SMS("银行短信"),
     SCREENSHOT("主动截图"),
-    MANUAL("手动输入")
+    MANUAL("手动输入"),
+    BATCH_IMPORT("批量导入")
 }
 
 /**

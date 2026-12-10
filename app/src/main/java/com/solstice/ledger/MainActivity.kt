@@ -43,6 +43,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.solstice.ledger.data.importing.BatchSourcePreprocessor
 import com.solstice.ledger.domain.model.LedgerTimeFormatters
 import com.solstice.ledger.domain.model.MoneyFormatters
 import com.solstice.ledger.service.NotificationPermissionHelper
@@ -50,10 +51,14 @@ import com.solstice.ledger.service.PermissionStatus
 import com.solstice.ledger.ui.capture.AddExpenseScreen
 import com.solstice.ledger.ui.components.LedgerPeriodState
 import com.solstice.ledger.ui.components.PermissionChecklistSheet
+import com.solstice.ledger.ui.detail.CreateExpenseConfirmScreen
 import com.solstice.ledger.ui.detail.ExpenseDetailScreen
+import com.solstice.ledger.ui.detail.PendingExpenseDraft
+import com.solstice.ledger.ui.home.BatchImportedEvent
 import com.solstice.ledger.ui.home.HomeScreen
 import com.solstice.ledger.ui.home.LedgerUiEvents
 import com.solstice.ledger.ui.home.RecordedExpenseEvent
+import com.solstice.ledger.ui.importing.BatchImportScreen
 import com.solstice.ledger.ui.onboarding.OnboardingScreen
 import com.solstice.ledger.ui.search.SearchScreen
 import com.solstice.ledger.ui.settings.SettingsScreen
@@ -65,6 +70,7 @@ import java.time.YearMonth
 class MainActivity : ComponentActivity() {
 
     private val sharedImageUrisState = mutableStateOf<List<Uri>>(emptyList())
+    private val sharedImportFileUrisState = mutableStateOf<List<Uri>>(emptyList())
     private val deepLinkExpenseIdState = mutableStateOf<Long?>(null)
     private val openScreenshotCaptureState = mutableStateOf(false)
     private val permissionStatusState = mutableStateOf(PermissionStatus())
@@ -86,6 +92,8 @@ class MainActivity : ComponentActivity() {
                     onRefreshPermissions = { refreshPermissions() },
                     sharedImageUris = sharedImageUrisState.value,
                     onClearSharedImages = { sharedImageUrisState.value = emptyList() },
+                    sharedImportFileUris = sharedImportFileUrisState.value,
+                    onClearSharedImportFiles = { sharedImportFileUrisState.value = emptyList() },
                     deepLinkExpenseId = deepLinkExpenseIdState.value,
                     onClearDeepLinkExpense = { deepLinkExpenseIdState.value = null },
                     openScreenshotCapture = openScreenshotCaptureState.value,
@@ -136,6 +144,32 @@ class MainActivity : ComponentActivity() {
             if (!uris.isNullOrEmpty()) {
                 sharedImageUrisState.value = uris.take(5)
             }
+        } else if (intent.action == Intent.ACTION_SEND) {
+            val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (uri != null && BatchSourcePreprocessor.isSupportedFileIntent(intent.type, uri)) {
+                sharedImportFileUrisState.value = listOf(uri)
+            }
+        } else if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+            }
+            val valid = uris.orEmpty().filter { BatchSourcePreprocessor.isSupportedFileIntent(intent.type, it) }
+            if (valid.isNotEmpty()) {
+                sharedImportFileUrisState.value = valid
+            }
+        } else if (intent.action == Intent.ACTION_VIEW) {
+            val uri = intent.data
+            if (uri != null && BatchSourcePreprocessor.isSupportedFileIntent(intent.type, uri)) {
+                sharedImportFileUrisState.value = listOf(uri)
+            }
         }
 
         val expenseId = intent.getLongExtra(EXTRA_OPEN_EXPENSE_ID, -1L)
@@ -161,8 +195,10 @@ private object Routes {
     const val STATS = "stats"
     const val SETTINGS = "settings"
     const val SEARCH = "search"
+    const val BATCH_IMPORT = "batch_import"
     const val DETAIL = "detail/{expenseId}"
     const val ADD = "add?autoPick={autoPick}"
+    const val CREATE_CONFIRM = "create_confirm"
 
     val TOP_LEVEL = setOf(HOME, STATS, SETTINGS)
 
@@ -177,6 +213,8 @@ private fun LedgerAppRoot(
     onRefreshPermissions: () -> Unit,
     sharedImageUris: List<Uri>,
     onClearSharedImages: () -> Unit,
+    sharedImportFileUris: List<Uri>,
+    onClearSharedImportFiles: () -> Unit,
     deepLinkExpenseId: Long?,
     onClearDeepLinkExpense: () -> Unit,
     openScreenshotCapture: Boolean,
@@ -186,6 +224,7 @@ private fun LedgerAppRoot(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     var showPermissionSheet by remember { mutableStateOf(false) }
+    var pendingCreateDraft by remember { mutableStateOf<PendingExpenseDraft?>(null) }
 
     val settings by app.settingsRepository.settings.collectAsStateWithLifecycle()
     val expensesOrNull by app.store.observeExpenses().collectAsStateWithLifecycle(initialValue = null)
@@ -225,6 +264,11 @@ private fun LedgerAppRoot(
     LaunchedEffect(navReady, sharedImageUris) {
         if (navReady && sharedImageUris.isNotEmpty()) {
             navController.navigate(Routes.add(autoPick = false)) { launchSingleTop = true }
+        }
+    }
+    LaunchedEffect(navReady, sharedImportFileUris) {
+        if (navReady && sharedImportFileUris.isNotEmpty()) {
+            navController.navigate(Routes.BATCH_IMPORT) { launchSingleTop = true }
         }
     }
     LaunchedEffect(navReady, openScreenshotCapture) {
@@ -385,7 +429,42 @@ private fun LedgerAppRoot(
                                 onFetchModels = { config -> app.recognizer.fetchModels(config) },
                                 onTestMultimodalConnection = { config -> app.recognizer.testMultimodalConnection(config) },
                                 modifier = topLevelModifier,
-                                expenses = expenses
+                                expenses = expenses,
+                                onOpenBatchImport = {
+                                    navController.navigate(Routes.BATCH_IMPORT) { launchSingleTop = true }
+                                }
+                            )
+                        }
+
+                        composable(Routes.BATCH_IMPORT) {
+                            BatchImportScreen(
+                                modelConfigured = settings.modelConfig.isConfigured,
+                                incomingFileUris = sharedImportFileUris,
+                                onClearIncomingFiles = onClearSharedImportFiles,
+                                engine = app.batchImportEngine,
+                                onOpenModelConfig = {
+                                    navController.navigate(Routes.SETTINGS) {
+                                        popUpTo(Routes.HOME) { saveState = true }
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onBack = { navController.popBackStack() },
+                                onImportCommitted = { result ->
+                                    result.latestOccurredAt?.let { ts ->
+                                        LedgerPeriodState.selectedMonth.value =
+                                            YearMonth.from(LedgerTimeFormatters.toLocalDate(ts))
+                                    }
+                                    LedgerUiEvents.emitBatchImported(
+                                        BatchImportedEvent(
+                                            importedCount = result.importedCount,
+                                            latestOccurredAt = result.latestOccurredAt
+                                        )
+                                    )
+                                    navController.navigate(Routes.HOME) {
+                                        popUpTo(Routes.HOME) { inclusive = true }
+                                        launchSingleTop = true
+                                    }
+                                }
                             )
                         }
 
@@ -470,58 +549,93 @@ private fun LedgerAppRoot(
                                 onRecognizeScreenshots = { images ->
                                     app.pipeline.extractScreenshotsPreview(images)
                                 },
-                                onCommitManual = { txType, amountMinor, currency, merchant, p, s, items, platform, channel, account, orderNo, note, occurredAt ->
-                                    app.pipeline.createManualExpense(
-                                        transactionType = txType,
-                                        amountMinor = amountMinor,
-                                        currency = currency,
-                                        merchant = merchant,
-                                        categoryPrimary = p,
-                                        categorySecondary = s,
-                                        items = items,
-                                        purchasePlatform = platform,
-                                        paymentChannel = channel,
-                                        fundingAccount = account,
-                                        orderNo = orderNo,
-                                        note = note,
-                                        occurredAt = occurredAt
-                                    )
+                                onProceedToConfirm = { draft ->
+                                    pendingCreateDraft = draft
+                                    navController.navigate(Routes.CREATE_CONFIRM) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            )
+                        }
+
+                        composable(Routes.CREATE_CONFIRM) {
+                            CreateExpenseConfirmScreen(
+                                pendingDraft = pendingCreateDraft,
+                                customPurchasePlatforms = settings.customPurchasePlatforms,
+                                customPaymentMethods = settings.customPaymentMethods,
+                                onAddCustomPlatform = { added ->
+                                    app.settingsRepository.update { cur ->
+                                        cur.copy(customPurchasePlatforms = (cur.customPurchasePlatforms + added).distinct())
+                                    }
                                 },
-                                onCommitScreenshot = { txType, amountMinor, currency, merchant, p, s, items, platform, channel, account, orderNo, note, occurredAt, tag ->
-                                    app.pipeline.commitScreenshotExpense(
-                                        transactionType = txType,
-                                        amountMinor = amountMinor,
-                                        currency = currency,
-                                        merchant = merchant,
-                                        categoryPrimary = p,
-                                        categorySecondary = s,
-                                        items = items,
-                                        purchasePlatform = platform,
-                                        paymentChannel = channel,
-                                        fundingAccount = account,
-                                        orderNo = orderNo,
-                                        note = note,
-                                        occurredAt = occurredAt,
-                                        recognizerTag = tag
-                                    )
+                                onRemoveCustomPlatform = { removed ->
+                                    app.settingsRepository.update { cur ->
+                                        cur.copy(customPurchasePlatforms = cur.customPurchasePlatforms.filterNot { it == removed })
+                                    }
                                 },
-                                onSavedManual = { newId, txType, amountMinor, currency, occurredAt ->
+                                onAddCustomPaymentMethod = { added ->
+                                    app.settingsRepository.update { cur ->
+                                        cur.copy(customPaymentMethods = (cur.customPaymentMethods + added).distinct())
+                                    }
+                                },
+                                onRemoveCustomPaymentMethod = { removed ->
+                                    app.settingsRepository.update { cur ->
+                                        cur.copy(customPaymentMethods = cur.customPaymentMethods.filterNot { it == removed })
+                                    }
+                                },
+                                onDraftChange = { updated -> pendingCreateDraft = updated },
+                                onBack = { navController.popBackStack() },
+                                onCommitDraft = { finalDraft ->
+                                    val newId = if (finalDraft.fromScreenshot) {
+                                        app.pipeline.commitScreenshotExpense(
+                                            transactionType = finalDraft.transactionType,
+                                            amountMinor = finalDraft.amountMinor,
+                                            currency = finalDraft.currency,
+                                            merchant = finalDraft.merchant,
+                                            categoryPrimary = finalDraft.categoryPrimary,
+                                            categorySecondary = finalDraft.categorySecondary,
+                                            items = finalDraft.items,
+                                            purchasePlatform = finalDraft.purchasePlatform,
+                                            paymentChannel = finalDraft.paymentChannel,
+                                            fundingAccount = finalDraft.fundingAccount,
+                                            orderNo = finalDraft.orderNo,
+                                            note = finalDraft.note,
+                                            occurredAt = finalDraft.occurredAt,
+                                            recognizerTag = finalDraft.recognizerTag.ifBlank { "VLM" }
+                                        )
+                                    } else {
+                                        app.pipeline.createManualExpense(
+                                            transactionType = finalDraft.transactionType,
+                                            amountMinor = finalDraft.amountMinor,
+                                            currency = finalDraft.currency,
+                                            merchant = finalDraft.merchant,
+                                            categoryPrimary = finalDraft.categoryPrimary,
+                                            categorySecondary = finalDraft.categorySecondary,
+                                            items = finalDraft.items,
+                                            purchasePlatform = finalDraft.purchasePlatform,
+                                            paymentChannel = finalDraft.paymentChannel,
+                                            fundingAccount = finalDraft.fundingAccount,
+                                            orderNo = finalDraft.orderNo,
+                                            note = finalDraft.note,
+                                            occurredAt = finalDraft.occurredAt
+                                        )
+                                    }
+                                    pendingCreateDraft = null
                                     LedgerPeriodState.selectedMonth.value =
-                                        YearMonth.from(LedgerTimeFormatters.toLocalDate(occurredAt))
+                                        YearMonth.from(LedgerTimeFormatters.toLocalDate(finalDraft.occurredAt))
                                     LedgerUiEvents.emitRecorded(
                                         RecordedExpenseEvent(
                                             expenseId = newId,
-                                            amountText = MoneyFormatters.formatSignedAmount(amountMinor, currency, txType),
-                                            occurredAt = occurredAt
+                                            amountText = MoneyFormatters.formatSignedAmount(
+                                                finalDraft.amountMinor,
+                                                finalDraft.currency,
+                                                finalDraft.transactionType
+                                            ),
+                                            occurredAt = finalDraft.occurredAt
                                         )
                                     )
-                                    if (!navController.popBackStack()) {
+                                    if (!navController.popBackStack(Routes.HOME, inclusive = false)) {
                                         navController.navigate(Routes.HOME) { launchSingleTop = true }
-                                    }
-                                },
-                                onSavedFromPhotos = { newId ->
-                                    navController.navigate(Routes.detail(newId)) {
-                                        popUpTo(Routes.HOME)
                                     }
                                 }
                             )

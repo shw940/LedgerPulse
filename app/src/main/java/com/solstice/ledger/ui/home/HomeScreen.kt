@@ -338,6 +338,23 @@ fun HomeScreen(
         }
     }
 
+    // 批量导入回流：切到最新导入月份并轻提示导入笔数
+    LaunchedEffect(Unit) {
+        LedgerUiEvents.batchImported.collect { event ->
+            event.latestOccurredAt?.let { ts ->
+                val month = YearMonth.from(LedgerTimeFormatters.toLocalDate(ts))
+                if (LedgerPeriodState.selectedMonth.value != month) {
+                    LedgerPeriodState.selectedMonth.value = month
+                }
+            }
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(
+                message = "已成功导入 ${event.importedCount} 笔账单",
+                duration = SnackbarDuration.Short
+            )
+        }
+    }
+
     LaunchedEffect(scrollToId, dayEntries) {
         val id = scrollToId ?: return@LaunchedEffect
         val idx = dayEntries.indexOfFirst { it is DayEntry.Row && it.expense.id == id }

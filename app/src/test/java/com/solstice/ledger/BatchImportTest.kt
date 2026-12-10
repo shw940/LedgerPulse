@@ -1,0 +1,440 @@
+package com.solstice.ledger
+
+import com.solstice.ledger.domain.importing.BatchCandidateStatus
+import com.solstice.ledger.domain.importing.BatchChunk
+import com.solstice.ledger.domain.importing.BatchDuplicateDetector
+import com.solstice.ledger.domain.importing.BatchExtractionResult
+import com.solstice.ledger.domain.importing.BatchImportEngine
+import com.solstice.ledger.domain.importing.BatchImportItem
+import com.solstice.ledger.domain.importing.RawBatchRecord
+import com.solstice.ledger.domain.importing.TabularBillParser
+import com.solstice.ledger.domain.model.AiEndpointConfig
+import com.solstice.ledger.domain.model.CandidateExpenseContext
+import com.solstice.ledger.domain.model.EvidenceSourceType
+import com.solstice.ledger.domain.model.Expense
+import com.solstice.ledger.domain.model.ExpenseItem
+import com.solstice.ledger.domain.model.ExpenseItemCodec
+import com.solstice.ledger.domain.model.ExtractedTransaction
+import com.solstice.ledger.domain.model.MatchDecision
+import com.solstice.ledger.domain.model.MergedExpensePayload
+import com.solstice.ledger.domain.model.MoneyFormatters
+import com.solstice.ledger.domain.model.RawNotificationInput
+import com.solstice.ledger.domain.model.TransactionEvidence
+import com.solstice.ledger.domain.model.TransactionType
+import com.solstice.ledger.domain.recognition.ImagePayload
+import com.solstice.ledger.domain.recognition.MultiProtocolAiRecognizer
+import com.solstice.ledger.domain.recognition.RecognitionException
+import com.solstice.ledger.domain.recognition.TransactionRecognizer
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.nio.charset.Charset
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class BatchImportTest {
+
+    @Test
+    fun `csv parser handles utf8 bom, gbk alipay encoding, quoted commas, and chunking`() {
+        // 1. 微信 UTF-8 BOM + 顶部说明 + 引号内逗号 + 30 行数据 -> 拆成 2 批（25 + 5）
+        val wechatCsv = buildString {
+            append("\uFEFF微信支付账单明细\n")
+            append("----------------------微信支付账单明细列表--------------------\n")
+            append("交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号\n")
+            for (i in 1..30) {
+                append("2026-12-01 12:%02d:00,商户消费,\"瑞幸咖啡,北京店\",生椰拿铁,支出,¥18.90,招商银行(1234),支付成功,WX20261201%04d\n".format(i % 60, i))
+            }
+        }
+        val wechatChunks = TabularBillParser.parseCsvOrTextToChunks(
+            bytes = wechatCsv.toByteArray(Charsets.UTF_8),
+            sourceName = "微信账单.csv"
+        )
+        assertEquals(2, wechatChunks.size)
+        assertEquals(25, wechatChunks[0].rowCount)
+        assertEquals(5, wechatChunks[1].rowCount)
+        assertTrue(wechatChunks[0].headerHint.contains("交易时间"))
+        assertEquals(wechatChunks[0].headerHint, wechatChunks[1].headerHint)
+        assertTrue(wechatChunks[0].rowsText.contains("瑞幸咖啡,北京店"))
+
+        // 2. 支付宝 GB18030 (GBK) 编码中文无乱码
+        val alipayText = """
+            支付宝交易记录明细查询
+            ---------------------------------
+            交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态
+            2026-12-05 09:15:00,交通出行,滴滴出行,快车行程,支出,24.50,花呗,交易成功
+            2026-12-05 18:20:00,退款,淘宝店铺,订单退款,收入,39.90,支付宝余额,退款成功
+        """.trimIndent()
+        val gbkBytes = alipayText.toByteArray(Charset.forName("GB18030"))
+        val alipayChunks = TabularBillParser.parseCsvOrTextToChunks(
+            bytes = gbkBytes,
+            sourceName = "alipay_record.csv"
+        )
+        assertEquals(1, alipayChunks.size)
+        assertEquals(2, alipayChunks[0].rowCount)
+        assertTrue(alipayChunks[0].rowsText.contains("滴滴出行"))
+        assertTrue(alipayChunks[0].rowsText.contains("退款成功"))
+    }
+
+    @Test
+    fun `zero-dependency xlsx parser decodes shared strings, inline strings, dates, and skipped cols`() {
+        val xlsxBytes = buildSampleXlsxBytes()
+        val chunks = TabularBillParser.parseXlsxToChunks(
+            bytes = xlsxBytes,
+            sourceName = "微信支付账单.xlsx"
+        )
+        assertEquals(1, chunks.size)
+        assertEquals(2, chunks[0].rowCount)
+        assertTrue(chunks[0].headerHint.contains("交易时间"))
+        assertTrue(chunks[0].headerHint.contains("金额"))
+        assertTrue(chunks[0].rowsText.contains("2026-12-10 12:30:00"))
+        assertTrue(chunks[0].rowsText.contains("麦当劳"))
+        assertTrue(chunks[0].rowsText.contains("35.5"))
+        assertTrue(chunks[0].rowsText.contains("招商银行储蓄卡"))
+    }
+
+    @Test
+    fun `batch json parser handles valid expense, refund as income, skipped transfer, and date-only`() {
+        val rawJson = """
+            ```json
+            {
+              "records": [
+                {
+                  "status": "VALID",
+                  "transaction_type": "EXPENSE",
+                  "amount_minor": 1890,
+                  "currency": "CNY",
+                  "merchant": "瑞幸咖啡",
+                  "category_primary": "餐饮",
+                  "category_secondary": "饮品",
+                  "payment_method": "招商银行 *1234",
+                  "occurred_at_text": "2026-12-10 08:45"
+                },
+                {
+                  "status": "VALID",
+                  "transaction_type": "INCOME",
+                  "amount_minor": 3990,
+                  "currency": "CNY",
+                  "merchant": "淘宝旗舰店",
+                  "category_primary": "退款",
+                  "category_secondary": "购物退款",
+                  "occurred_at_text": "2026-12-09"
+                },
+                {
+                  "status": "SKIPPED",
+                  "skip_reason": "零钱提现",
+                  "transaction_type": "EXPENSE",
+                  "amount_minor": 50000,
+                  "currency": "CNY",
+                  "merchant": "零钱提现",
+                  "occurred_at_text": "2026-12-08 20:00"
+                }
+              ]
+            }
+            ```
+        """.trimIndent()
+
+        val result = MultiProtocolAiRecognizer.parseBatchExtractionJson(
+            content = rawJson,
+            defaultTime = 1_700_000_000_000L,
+            tag = "deepseek-v4"
+        )
+        assertEquals(3, result.records.size)
+
+        val coffee = result.records[0]
+        assertEquals(BatchCandidateStatus.VALID, coffee.status)
+        assertEquals(TransactionType.EXPENSE, coffee.transactionType)
+        assertEquals(1890L, coffee.amountMinor)
+        assertEquals("餐饮", coffee.categoryPrimary)
+        assertEquals("饮品", coffee.categorySecondary)
+
+        val refund = result.records[1]
+        assertEquals(BatchCandidateStatus.VALID, refund.status)
+        assertEquals(TransactionType.INCOME, refund.transactionType)
+        assertEquals("退款", refund.categoryPrimary)
+        assertEquals("购物退款", refund.categorySecondary)
+
+        val skipped = result.records[2]
+        assertEquals(BatchCandidateStatus.SKIPPED, skipped.status)
+        assertEquals("零钱提现", skipped.skipReason)
+    }
+
+    @Test
+    fun `duplicate detector merges adjacent slice overlaps and flags local db duplicates without false positives`() {
+        val zone = ZoneId.systemDefault()
+        val t1 = LocalDateTime.of(2026, 12, 10, 12, 30, 0).atZone(zone).toInstant().toEpochMilli()
+        val t2 = LocalDateTime.of(2026, 12, 10, 18, 10, 0).atZone(zone).toInstant().toEpochMilli()
+
+        // 1. 批内重叠切片去重：第 1 段较简略、第 2 段带支付方式 -> 仅保留更丰富的第 2 段
+        val slice1 = BatchImportItem(
+            uid = "1",
+            transactionType = TransactionType.EXPENSE,
+            amountMinor = 1890,
+            currency = "CNY",
+            merchant = "瑞幸咖啡",
+            categoryPrimary = "餐饮",
+            categorySecondary = "",
+            occurredAt = t1,
+            sourceLabel = "长截图 · 第 1 段"
+        )
+        val slice2 = slice1.copy(
+            uid = "2",
+            categorySecondary = "饮品",
+            fundingAccount = "招商银行 *1234",
+            sourceLabel = "长截图 · 第 2 段"
+        )
+        // 同日同金额但不同商户、不同时间的真实消费 -> 不应被去重
+        val eveningDrink = BatchImportItem(
+            uid = "3",
+            transactionType = TransactionType.EXPENSE,
+            amountMinor = 1890,
+            currency = "CNY",
+            merchant = "霸王茶姬",
+            categoryPrimary = "餐饮",
+            categorySecondary = "饮品",
+            occurredAt = t2,
+            sourceLabel = "长截图 · 第 2 段"
+        )
+
+        val deduped = BatchDuplicateDetector.deduplicateWithinBatch(listOf(slice1, slice2, eveningDrink))
+        assertEquals(2, deduped.size)
+        assertEquals("2", deduped[0].uid)
+        assertEquals("3", deduped[1].uid)
+
+        // 2. 与本地已有账单判重：瑞幸咖啡已存在 -> 标记疑似重复并自动取消勾选；霸王茶姬不误判
+        val existingDb = listOf(
+            Expense(
+                id = 10L,
+                transactionType = TransactionType.EXPENSE,
+                amountMinor = 1890,
+                currency = "CNY",
+                merchant = "财付通-瑞幸咖啡",
+                categoryPrimary = "餐饮",
+                categorySecondary = "饮品",
+                occurredAt = t1 + 30_000L,
+                createdAt = t1,
+                updatedAt = t1,
+                matchWindowExpiresAt = t1 + 120_000L
+            )
+        )
+        val marked = BatchDuplicateDetector.markDuplicatesAgainstExisting(deduped, existingDb, zone)
+        assertTrue(marked[0].isPossibleDuplicate)
+        assertFalse(marked[0].selected)
+        assertFalse(marked[1].isPossibleDuplicate)
+        assertTrue(marked[1].selected)
+    }
+
+    @Test
+    fun `batch engine supports partial failure retry and atomic batch commit`() = runBlocking {
+        val store = InMemoryLedgerStore()
+        var failChunk2Once = true
+        val fakeRecognizer = object : TransactionRecognizer {
+            override suspend fun extractFromNotification(input: RawNotificationInput) = error("unused")
+            override suspend fun extractFromScreenshots(images: List<ImagePayload>) = error("unused")
+            override suspend fun decideMatch(newEvidence: TransactionEvidence, candidates: List<CandidateExpenseContext>): MatchDecision = error("unused")
+            override suspend fun mergeIntoExpense(target: Expense, targetEvidences: List<TransactionEvidence>, incomingEvidences: List<TransactionEvidence>): MergedExpensePayload = error("unused")
+            override suspend fun fetchModels(config: AiEndpointConfig) = Result.success(emptyList<String>())
+            override suspend fun testMultimodalConnection(config: AiEndpointConfig) = Result.success("ok")
+
+            override suspend fun extractBatchFromTextChunk(
+                chunkText: String,
+                headerHint: String,
+                sourceLabel: String
+            ): BatchExtractionResult {
+                if (chunkText.contains("CHUNK_2") && failChunk2Once) {
+                    failChunk2Once = false
+                    throw RecognitionException("网络波动超时")
+                }
+                val records = when {
+                    chunkText.contains("CHUNK_1") -> listOf(
+                        RawBatchRecord(
+                            status = BatchCandidateStatus.VALID,
+                            transactionType = TransactionType.EXPENSE,
+                            amountMinor = 2500,
+                            merchant = "沙县小吃",
+                            categoryPrimary = "餐饮",
+                            categorySecondary = "正餐",
+                            occurredAt = 1_765_000_000_000L
+                        ),
+                        RawBatchRecord(
+                            status = BatchCandidateStatus.SKIPPED,
+                            skipReason = "信用卡还款",
+                            transactionType = TransactionType.EXPENSE,
+                            amountMinor = 100000,
+                            merchant = "招商银行信用卡",
+                            occurredAt = 1_765_000_100_000L
+                        )
+                    )
+                    chunkText.contains("CHUNK_2") -> listOf(
+                        RawBatchRecord(
+                            status = BatchCandidateStatus.VALID,
+                            transactionType = TransactionType.INCOME,
+                            amountMinor = 4200,
+                            merchant = "京东退款",
+                            categoryPrimary = "退款",
+                            categorySecondary = "购物退款",
+                            occurredAt = 1_765_100_000_000L
+                        )
+                    )
+                    else -> listOf(
+                        RawBatchRecord(
+                            status = BatchCandidateStatus.VALID,
+                            transactionType = TransactionType.EXPENSE,
+                            amountMinor = 600,
+                            merchant = "地铁出行",
+                            categoryPrimary = "交通",
+                            categorySecondary = "地铁公交",
+                            occurredAt = 1_765_050_000_000L
+                        )
+                    )
+                }
+                return BatchExtractionResult(records = records, recognizerTag = "fake-batch")
+            }
+        }
+
+        val engine = BatchImportEngine(store = store, recognizer = fakeRecognizer, clock = { 1_765_200_000_000L })
+        val chunks = listOf(
+            BatchChunk.TextChunk(0, "bill.csv", "", "CHUNK_1", 2, 1, 3),
+            BatchChunk.TextChunk(1, "bill.csv", "", "CHUNK_2", 1, 2, 3),
+            BatchChunk.TextChunk(2, "bill.csv", "", "CHUNK_3", 1, 3, 3)
+        )
+
+        // 首轮：第 2 批失败，第 1/3 批成功保留
+        val firstRun = engine.runChunks(chunks)
+        assertEquals(3, firstRun.items.size)
+        assertEquals(1, firstRun.failedChunks.size)
+        assertEquals(1, firstRun.failedChunks[0].chunk.index)
+
+        // 单批重试：补齐第 2 批
+        val retried = engine.retryFailedChunks(firstRun.failedChunks, firstRun.items)
+        assertTrue(retried.failedChunks.isEmpty())
+        assertEquals(4, retried.items.size)
+        assertEquals(3, retried.items.count { it.selected })
+        assertEquals(1, retried.items.count { it.status == BatchCandidateStatus.SKIPPED && !it.selected })
+
+        // 原子批量入库：只写入 3 条勾选记录，跳过信用卡还款
+        val commit = engine.commitSelected(retried.items)
+        assertEquals(3, commit.importedCount)
+        assertEquals(1_765_100_000_000L, commit.latestOccurredAt)
+
+        val savedExpenses = store.getAllExpenses()
+        assertEquals(3, savedExpenses.size)
+        assertTrue(savedExpenses.all { it.reminderHandled })
+        val evidences = savedExpenses.flatMap { store.getEvidencesForExpense(it.id) }
+        assertEquals(3, evidences.size)
+        assertTrue(evidences.all { it.sourceType == EvidenceSourceType.BATCH_IMPORT })
+    }
+
+    @Test
+    fun `expense item codec and signed parser preserve negative discounts and reconcile subtotal`() {
+        assertEquals(2100L, MoneyFormatters.parseSignedMajorToMinor("21"))
+        assertEquals(-500L, MoneyFormatters.parseSignedMajorToMinor("-5"))
+        assertEquals(-500L, MoneyFormatters.parseSignedMajorToMinor("−5.00"))
+        assertEquals(null, MoneyFormatters.parseSignedMajorToMinor("0"))
+        assertEquals(null, MoneyFormatters.parseSignedMajorToMinor("-"))
+
+        val items = listOf(
+            ExpenseItem(name = "橙C美式(超大杯)", quantity = 1, unitPriceMinor = 2100L),
+            ExpenseItem(name = "打包费", quantity = 1, unitPriceMinor = 100L),
+            ExpenseItem(name = "免配送费", quantity = 1, unitPriceMinor = 0L),
+            ExpenseItem(name = "美团红包", quantity = 1, unitPriceMinor = -500L)
+        )
+        val encoded = ExpenseItemCodec.toJson(items)
+        val decoded = ExpenseItemCodec.fromJson(encoded)
+
+        assertEquals(4, decoded.size)
+        assertEquals(2100L, decoded[0].unitPriceMinor)
+        assertEquals(100L, decoded[1].unitPriceMinor)
+        assertEquals(null, decoded[2].unitPriceMinor) // 0 元项不保存单价
+        assertEquals(-500L, decoded[3].unitPriceMinor)
+        assertTrue(decoded[3].isDiscount)
+        assertFalse(decoded[0].isDiscount)
+
+        // 21.00 + 1.00 - 5.00 = 17.00
+        val subtotalMinor = decoded.sumOf { (it.unitPriceMinor ?: 0L) * it.quantity }
+        assertEquals(1700L, subtotalMinor)
+        assertEquals("−¥5.00", MoneyFormatters.formatAmount(-500L, "CNY"))
+
+        // 精简摘要排除负价优惠项，不把美团红包算进件数
+        val singleDrinkPlusCoupon = listOf(
+            ExpenseItem(name = "橙C美式(超大杯)", quantity = 1, unitPriceMinor = 2100L),
+            ExpenseItem(name = "美团红包", quantity = 1, unitPriceMinor = -500L)
+        )
+        assertEquals("橙C美式(超大杯)", ExpenseItemCodec.formatCompactSummary(singleDrinkPlusCoupon))
+    }
+
+    /** 在内存中构造符合 OOXML 标准的最小 .xlsx 压缩包供零依赖解析器单测验证 */
+    private fun buildSampleXlsxBytes(): ByteArray {
+        val sharedStringsXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="7" uniqueCount="7">
+              <si><t>交易时间</t></si>
+              <si><t>交易对方</t></si>
+              <si><t>收/支</t></si>
+              <si><t>金额(元)</t></si>
+              <si><t>支付方式</t></si>
+              <si><t>麦当劳</t></si>
+              <si><t>支出</t></si>
+            </sst>
+        """.trimIndent()
+
+        val stylesXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <cellXfs count="2">
+                <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+                <xf numFmtId="22" fontId="0" fillId="0" borderId="0"/>
+              </cellXfs>
+            </styleSheet>
+        """.trimIndent()
+
+        // Excel serial date for 2026-12-10 12:30:00:
+        // Days from 1899-12-30 to 2026-12-10 = 46366, + 12.5/24 = 46366.520833333336
+        val sheet1Xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <sheetData>
+                <row r="1">
+                  <c r="A1" t="inlineStr"><is><t>微信支付账单明细</t></is></c>
+                </row>
+                <row r="2">
+                  <c r="A2" t="s"><v>0</v></c>
+                  <c r="B2" t="s"><v>1</v></c>
+                  <c r="C2" t="s"><v>2</v></c>
+                  <c r="D2" t="s"><v>3</v></c>
+                  <c r="E2" t="s"><v>4</v></c>
+                </row>
+                <row r="3">
+                  <c r="A3" s="1"><v>46366.520833333336</v></c>
+                  <c r="B3" t="s"><v>5</v></c>
+                  <c r="C3" t="s"><v>6</v></c>
+                  <c r="D3"><v>35.5</v></c>
+                  <c r="E3" t="inlineStr"><is><t>招商银行储蓄卡</t></is></c>
+                </row>
+                <row r="4">
+                  <c r="A4" t="inlineStr"><is><t>2026-12-10 19:00:00</t></is></c>
+                  <c r="B4" t="inlineStr"><is><t>星巴克</t></is></c>
+                  <c r="D4"><v>38.00</v></c>
+                </row>
+              </sheetData>
+            </worksheet>
+        """.trimIndent()
+
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zos ->
+            fun addEntry(name: String, content: String) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(content.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            addEntry("xl/sharedStrings.xml", sharedStringsXml)
+            addEntry("xl/styles.xml", stylesXml)
+            addEntry("xl/worksheets/sheet1.xml", sheet1Xml)
+        }
+        return out.toByteArray()
+    }
+}

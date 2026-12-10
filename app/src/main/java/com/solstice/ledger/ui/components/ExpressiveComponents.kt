@@ -272,7 +272,7 @@ data class EditableItemRow(
         val cleanName = name.trim()
         if (cleanName.isBlank()) return null
         val qty = quantityText.trim().toIntOrNull()?.coerceAtLeast(1) ?: 1
-        val unitMinor = MoneyFormatters.parseMajorToMinor(unitPriceText)
+        val unitMinor = MoneyFormatters.parseSignedMajorToMinor(unitPriceText)
         return ExpenseItem(name = cleanName, quantity = qty, unitPriceMinor = unitMinor)
     }
 
@@ -376,12 +376,38 @@ fun ExpenseItemsEditor(
                         singleLine = true,
                         modifier = Modifier.weight(0.38f)
                     )
+                    val isNegative = row.unitPriceText.trim().let { it.startsWith("-") || it.startsWith("−") }
                     OutlinedTextField(
                         value = row.unitPriceText,
                         onValueChange = { v ->
                             onRowsChange(rows.mapIndexed { i, r -> if (i == index) r.copy(unitPriceText = v) else r })
                         },
-                        label = { Text("单价 ($currency)") },
+                        label = { Text(if (isNegative) "优惠 ($currency)" else "单价 ($currency)") },
+                        trailingIcon = {
+                            TextButton(
+                                onClick = {
+                                    val trimmed = row.unitPriceText.trim()
+                                    val toggled = when {
+                                        trimmed.startsWith("-") -> trimmed.drop(1)
+                                        trimmed.startsWith("−") -> trimmed.drop(1)
+                                        trimmed.isEmpty() -> "-"
+                                        else -> "-$trimmed"
+                                    }
+                                    onRowsChange(rows.mapIndexed { i, r -> if (i == index) r.copy(unitPriceText = toggled) else r })
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) {
+                                Text(
+                                    text = if (isNegative) "− 优惠" else "±",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isNegative) {
+                                        LedgerSemanticColors.income()
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(0.62f)

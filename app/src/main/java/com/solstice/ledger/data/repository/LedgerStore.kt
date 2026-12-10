@@ -1,5 +1,6 @@
 package com.solstice.ledger.data.repository
 
+import androidx.room.withTransaction
 import com.solstice.ledger.data.db.LedgerDatabase
 import com.solstice.ledger.data.db.NotificationDedupEntity
 import com.solstice.ledger.data.db.toDomain
@@ -27,6 +28,13 @@ interface LedgerStore {
     suspend fun insertExpense(expense: Expense): Long
     suspend fun updateExpense(expense: Expense)
     suspend fun deleteExpense(id: Long)
+    suspend fun insertBatch(records: List<Pair<Expense, TransactionEvidence>>): List<Long> {
+        return records.map { (expense, evidence) ->
+            val expenseId = insertExpense(expense)
+            insertEvidence(evidence.copy(expenseId = expenseId))
+            expenseId
+        }
+    }
     suspend fun getExpenseById(id: Long): Expense?
     suspend fun getExpensesByIds(ids: List<Long>): List<Expense>
     suspend fun getAllExpenses(): List<Expense>
@@ -104,6 +112,17 @@ class RoomLedgerStore(private val db: LedgerDatabase) : LedgerStore {
 
     override suspend fun insertExpense(expense: Expense): Long =
         expenseDao.insert(expense.toEntity())
+
+    override suspend fun insertBatch(records: List<Pair<Expense, TransactionEvidence>>): List<Long> {
+        if (records.isEmpty()) return emptyList()
+        return db.withTransaction {
+            records.map { (expense, evidence) ->
+                val expenseId = expenseDao.insert(expense.toEntity())
+                evidenceDao.insert(evidence.copy(expenseId = expenseId).toEntity())
+                expenseId
+            }
+        }
+    }
 
     override suspend fun updateExpense(expense: Expense) {
         expenseDao.update(expense.toEntity())

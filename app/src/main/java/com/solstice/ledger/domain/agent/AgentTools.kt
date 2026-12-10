@@ -149,7 +149,7 @@ object AgentToolSchemas {
              * `merchant`：最终收款商户名（优先具体品牌名，绝不填泛化的“财付通”）；
              * `purchase_platform`：下单平台（如美团、淘宝、京东、拼多多、抖音、微信小程序、线下门店等，未知填 ""）；
              * `payment_method`：真实资金出口（关键规则：通过微信/支付宝刷银行卡或信用卡付款时，填实际银行卡/信用卡如「招商银行储蓄卡 *1234」，不算微信零钱；仅明确用零钱/余额/花呗时填对应项；优先匹配用户消息里提供的已有名称与记忆）。
-           - `items`：商品数组（每项含 name、quantity 默认 1、unit_price_minor 未知填 null）；外卖套餐整体算 1 件。
+           - `items`：商品与费用明细数组（每项含 name、quantity 默认 1、unit_price_minor 未知填 null）；外卖套餐整体算 1 件；若明确出现非零附加费（如打包费、实付配送费）填正数单价，非零优惠抵扣（如红包、满减、店铺券）填负数单价（如 -500），忽略 0 元免费项，尽量使明细求和等于实付总额。
            - 金额一律使用整数最小货币单位（如 ¥18.90 -> 1890）。
         6. 必须通过调用且仅调用一个终结工具结束决策，不要输出长段解释文本。
     """.trimIndent()
@@ -166,7 +166,7 @@ object AgentToolSchemas {
                 put("quantity", prop("integer", "商品数量，默认1"))
                 put("unit_price_minor", JSONObject().apply {
                     put("type", JSONArray(listOf("integer", "null")))
-                    put("description", "单价（分），未知填 null")
+                    put("description", "单价（分），商品与附加费填正整数，红包/满减等优惠抵扣填负整数，未知填 null")
                 })
             })
             put("required", JSONArray(listOf("name")))

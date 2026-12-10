@@ -1,5 +1,6 @@
 package com.solstice.ledger.domain.recognition
 
+import com.solstice.ledger.domain.importing.BatchExtractionResult
 import com.solstice.ledger.domain.model.AiEndpointConfig
 import com.solstice.ledger.domain.model.CandidateExpenseContext
 import com.solstice.ledger.domain.model.Expense
@@ -44,4 +45,17 @@ interface TransactionRecognizer {
 
     /** 测试连接并真实校验多模态图像识别能力（发送 16×16 纯红色图片并验证颜色识别） */
     suspend fun testMultimodalConnection(config: AiEndpointConfig): Result<String>
+
+    /** 批量导入：从一段已预处理的账单文本/表格分片中提取全部候选记录 */
+    suspend fun extractBatchFromTextChunk(
+        chunkText: String,
+        headerHint: String,
+        sourceLabel: String
+    ): BatchExtractionResult = throw UnsupportedOperationException("当前识别器未实现批量文本提取")
+
+    /** 批量导入：从一张或多张账单截图/PDF渲染页中提取全部候选记录 */
+    suspend fun extractBatchFromImages(
+        images: List<ImagePayload>,
+        sourceLabel: String
+    ): BatchExtractionResult = throw UnsupportedOperationException("当前识别器未实现批量图像提取")
 }

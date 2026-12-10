@@ -7,6 +7,7 @@ import com.solstice.ledger.data.repository.LedgerStore
 import com.solstice.ledger.data.repository.RoomLedgerStore
 import com.solstice.ledger.data.repository.SettingsRepository
 import com.solstice.ledger.domain.agent.DeepSeekAccountingAgent
+import com.solstice.ledger.domain.importing.BatchImportEngine
 import com.solstice.ledger.domain.management.ExpenseManager
 import com.solstice.ledger.domain.matching.TransactionPipeline
 import com.solstice.ledger.domain.recognition.MultiProtocolAiRecognizer
@@ -33,6 +34,8 @@ class LedgerApp : Application() {
         private set
     lateinit var expenseManager: ExpenseManager
         private set
+    lateinit var batchImportEngine: BatchImportEngine
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -41,7 +44,8 @@ class LedgerApp : Application() {
         store = RoomLedgerStore(db)
 
         val aiClient = MultiProtocolAiRecognizer(
-            settingsProvider = { settingsRepository.current }
+            settingsProvider = { settingsRepository.current },
+            memoriesProvider = { store.getAllMemories() }
         )
         recognizer = aiClient
 
@@ -69,6 +73,11 @@ class LedgerApp : Application() {
             store = store,
             recognizer = recognizer,
             reminderScheduler = reminderScheduler
+        )
+
+        batchImportEngine = BatchImportEngine(
+            store = store,
+            recognizer = recognizer
         )
 
         // 若系统已授予通知使用权但服务尚未绑定（如覆盖安装后），自动请求系统重绑
