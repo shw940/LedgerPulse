@@ -1,0 +1,81 @@
+package com.solstice.ledger
+
+import android.app.Application
+import com.solstice.ledger.data.db.LedgerDatabase
+import com.solstice.ledger.data.reminder.AndroidReminderScheduler
+import com.solstice.ledger.data.repository.LedgerStore
+import com.solstice.ledger.data.repository.RoomLedgerStore
+import com.solstice.ledger.data.repository.SettingsRepository
+import com.solstice.ledger.domain.agent.DeepSeekAccountingAgent
+import com.solstice.ledger.domain.management.ExpenseManager
+import com.solstice.ledger.domain.matching.TransactionPipeline
+import com.solstice.ledger.domain.recognition.MultiProtocolAiRecognizer
+import com.solstice.ledger.domain.recognition.TransactionRecognizer
+import com.solstice.ledger.service.KeepAliveService
+import com.solstice.ledger.service.NotificationPermissionHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+
+class LedgerApp : Application() {
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    lateinit var settingsRepository: SettingsRepository
+        private set
+    lateinit var store: LedgerStore
+        private set
+    lateinit var recognizer: TransactionRecognizer
+        private set
+    lateinit var reminderScheduler: AndroidReminderScheduler
+        private set
+    lateinit var pipeline: TransactionPipeline
+        private set
+    lateinit var expenseManager: ExpenseManager
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        settingsRepository = SettingsRepository(this)
+        val db = LedgerDatabase.getInstance(this)
+        store = RoomLedgerStore(db)
+
+        val aiClient = MultiProtocolAiRecognizer(
+            settingsProvider = { settingsRepository.current }
+        )
+        recognizer = aiClient
+
+        reminderScheduler = AndroidReminderScheduler(
+            context = this,
+            store = store,
+            scope = appScope
+        )
+
+        val accountingAgent = DeepSeekAccountingAgent(
+            chatClient = aiClient,
+            store = store,
+            settingsProvider = { settingsRepository.current }
+        )
+
+        pipeline = TransactionPipeline(
+            store = store,
+            recognizer = recognizer,
+            settingsProvider = { settingsRepository.current },
+            reminderScheduler = reminderScheduler,
+            agent = accountingAgent
+        )
+
+        expenseManager = ExpenseManager(
+            store = store,
+            recognizer = recognizer,
+            reminderScheduler = reminderScheduler
+        )
+
+        // 若系统已授予通知使用权但服务尚未绑定（如覆盖安装后），自动请求系统重绑
+        NotificationPermissionHelper.requestRebindIfPermitted(this)
+
+        if (settingsRepository.current.keepAliveEnabled) {
+            runCatching { KeepAliveService.start(this) }
+        }
+    }
+}

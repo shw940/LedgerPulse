@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Android 13+ Material You 单色主题图标：三层叠卡负空间轮廓 -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M35,30 L73,30 Q78,30 78,35 L30,35 Q30,30 35,30 Z" />
+
+    <path
+        android:fillColor="#000000"
+        android:pathData="M33,38 L75,38 Q80.5,38 80.5,43 L27.5,43 Q27.5,38 33,38 Z" />
+
+    <path
+        android:fillColor="#000000"
+        android:pathData="M26,49 Q26,46 29,46 L40,46 C46,46 47,52.5 54,52.5 C61,52.5 62,46 68,46 L79,46 Q82,46 82,49 L82,70 Q82,78 74,78 L34,78 Q26,78 26,70 Z" />
+</vector>
