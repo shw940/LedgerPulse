@@ -6,9 +6,9 @@ import android.content.Intent
 import android.os.PowerManager
 import android.provider.Telephony
 import com.solstice.ledger.LedgerApp
-import com.solstice.ledger.domain.capture.NotificationPreFilter
-import com.solstice.ledger.domain.model.EvidenceSourceType
-import com.solstice.ledger.domain.model.RawNotificationInput
+import com.solstice.ledger.core.model.EvidenceSourceType
+import com.solstice.ledger.core.model.RawNotificationInput
+import com.solstice.ledger.feature.autocapture.NotificationPreFilter
 import kotlinx.coroutines.launch
 
 /**

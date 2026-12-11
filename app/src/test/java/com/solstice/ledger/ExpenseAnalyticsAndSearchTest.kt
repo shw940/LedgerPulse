@@ -1,15 +1,15 @@
 package com.solstice.ledger
 
-import com.solstice.ledger.domain.analytics.ExpenseAnalytics
-import com.solstice.ledger.domain.analytics.ExpenseSearchEngine
-import com.solstice.ledger.domain.analytics.ExpenseSearchFilter
-import com.solstice.ledger.domain.analytics.ExpenseSortOrder
-import com.solstice.ledger.domain.analytics.StatsPeriodType
-import com.solstice.ledger.domain.model.CategoryTaxonomy
-import com.solstice.ledger.domain.model.Expense
-import com.solstice.ledger.domain.model.ExpenseItem
-import com.solstice.ledger.domain.model.TransactionType
-import com.solstice.ledger.ui.capture.LedgerCalculator
+import com.solstice.ledger.core.model.CategoryTaxonomy
+import com.solstice.ledger.core.model.Expense
+import com.solstice.ledger.core.model.ExpenseItem
+import com.solstice.ledger.core.model.TransactionType
+import com.solstice.ledger.feature.entry.LedgerCalculator
+import com.solstice.ledger.feature.search.ExpenseSearchEngine
+import com.solstice.ledger.feature.search.ExpenseSearchFilter
+import com.solstice.ledger.feature.search.ExpenseSortOrder
+import com.solstice.ledger.feature.stats.ExpenseAnalytics
+import com.solstice.ledger.feature.stats.StatsPeriodType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull

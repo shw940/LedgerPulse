@@ -1,13 +1,13 @@
 package com.solstice.ledger
 
-import com.solstice.ledger.domain.capture.AppCatalog
-import com.solstice.ledger.domain.capture.InstalledApp
-import com.solstice.ledger.domain.capture.MonitoredAppArranger
-import com.solstice.ledger.domain.capture.MonitoredAppFilter
-import com.solstice.ledger.domain.capture.NotificationPreFilter
-import com.solstice.ledger.domain.model.AiSettings
-import com.solstice.ledger.domain.model.EvidenceSourceType
-import com.solstice.ledger.domain.model.RawNotificationInput
+import com.solstice.ledger.core.apps.AppCatalog
+import com.solstice.ledger.core.apps.InstalledApp
+import com.solstice.ledger.core.apps.MonitoredAppArranger
+import com.solstice.ledger.core.apps.MonitoredAppFilter
+import com.solstice.ledger.core.model.AiSettings
+import com.solstice.ledger.core.model.EvidenceSourceType
+import com.solstice.ledger.core.model.RawNotificationInput
+import com.solstice.ledger.feature.autocapture.NotificationPreFilter
 import com.solstice.ledger.service.SmsTransactionReceiver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

@@ -1,11 +1,11 @@
 package com.solstice.ledger
 
-import com.solstice.ledger.domain.update.AppVersionComparator
-import com.solstice.ledger.domain.update.ChangelogLine
-import com.solstice.ledger.domain.update.GitHubReleaseParser
-import com.solstice.ledger.domain.update.ReleaseNotesFormatter
-import com.solstice.ledger.domain.update.SemVer
-import com.solstice.ledger.domain.update.formatByteSize
+import com.solstice.ledger.core.model.AppVersionComparator
+import com.solstice.ledger.core.model.ChangelogLine
+import com.solstice.ledger.core.model.ReleaseNotesFormatter
+import com.solstice.ledger.core.model.SemVer
+import com.solstice.ledger.core.model.formatByteSize
+import com.solstice.ledger.feature.update.GitHubReleaseParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull

@@ -1,19 +1,23 @@
 package com.solstice.ledger
 
 import android.app.Application
-import com.solstice.ledger.data.apps.InstalledAppSource
-import com.solstice.ledger.data.db.LedgerDatabase
-import com.solstice.ledger.data.reminder.AndroidReminderScheduler
-import com.solstice.ledger.data.repository.LedgerStore
-import com.solstice.ledger.data.repository.RoomLedgerStore
-import com.solstice.ledger.data.repository.SettingsRepository
-import com.solstice.ledger.data.update.AppUpdateManager
-import com.solstice.ledger.domain.agent.DeepSeekAccountingAgent
-import com.solstice.ledger.domain.importing.BatchImportEngine
-import com.solstice.ledger.domain.management.ExpenseManager
-import com.solstice.ledger.domain.matching.TransactionPipeline
-import com.solstice.ledger.domain.recognition.MultiProtocolAiRecognizer
-import com.solstice.ledger.domain.recognition.TransactionRecognizer
+import android.content.Intent
+import com.solstice.ledger.core.ai.ExpenseAiAssist
+import com.solstice.ledger.core.ai.ExpenseAiAssistImpl
+import com.solstice.ledger.core.ai.OpenAiChatTransport
+import com.solstice.ledger.core.ai.OpenAiCompatibleClient
+import com.solstice.ledger.core.apps.InstalledAppSource
+import com.solstice.ledger.core.ledger.AndroidReminderScheduler
+import com.solstice.ledger.core.ledger.ExpenseManager
+import com.solstice.ledger.core.store.LedgerDatabase
+import com.solstice.ledger.core.store.LedgerStore
+import com.solstice.ledger.core.store.RoomLedgerStore
+import com.solstice.ledger.core.store.SettingsRepository
+import com.solstice.ledger.feature.autocapture.DeepSeekAccountingAgent
+import com.solstice.ledger.feature.autocapture.TransactionPipeline
+import com.solstice.ledger.feature.importing.BatchAiExtractor
+import com.solstice.ledger.feature.importing.BatchImportEngine
+import com.solstice.ledger.feature.update.AppUpdateManager
 import com.solstice.ledger.service.KeepAliveService
 import com.solstice.ledger.service.NotificationPermissionHelper
 import kotlinx.coroutines.CoroutineScope
@@ -29,7 +33,9 @@ class LedgerApp : Application() {
         private set
     lateinit var store: LedgerStore
         private set
-    lateinit var recognizer: TransactionRecognizer
+    lateinit var aiTransport: OpenAiChatTransport
+        private set
+    lateinit var expenseAiAssist: ExpenseAiAssist
         private set
     lateinit var reminderScheduler: AndroidReminderScheduler
         private set
@@ -50,16 +56,28 @@ class LedgerApp : Application() {
         val db = LedgerDatabase.getInstance(this)
         store = RoomLedgerStore(db)
 
-        val aiClient = MultiProtocolAiRecognizer(
+        val aiClient = OpenAiCompatibleClient(settingsProvider = { settingsRepository.current })
+        aiTransport = aiClient
+        expenseAiAssist = ExpenseAiAssistImpl(
+            transport = aiClient,
+            settingsProvider = { settingsRepository.current }
+        )
+        val batchExtractor = BatchAiExtractor(
+            transport = aiClient,
             settingsProvider = { settingsRepository.current },
             memoriesProvider = { store.getAllMemories() }
         )
-        recognizer = aiClient
 
         reminderScheduler = AndroidReminderScheduler(
             context = this,
             store = store,
-            scope = appScope
+            scope = appScope,
+            openExpenseIntentFactory = { expenseId ->
+                Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(MainActivity.EXTRA_OPEN_EXPENSE_ID, expenseId)
+                }
+            }
         )
 
         val accountingAgent = DeepSeekAccountingAgent(
@@ -70,27 +88,35 @@ class LedgerApp : Application() {
 
         pipeline = TransactionPipeline(
             store = store,
-            recognizer = recognizer,
+            agent = accountingAgent,
             settingsProvider = { settingsRepository.current },
-            reminderScheduler = reminderScheduler,
-            agent = accountingAgent
+            reminderScheduler = reminderScheduler
         )
 
         expenseManager = ExpenseManager(
             store = store,
-            recognizer = recognizer,
+            aiAssist = expenseAiAssist,
             reminderScheduler = reminderScheduler
         )
 
         batchImportEngine = BatchImportEngine(
             store = store,
-            recognizer = recognizer
+            extractor = batchExtractor
         )
 
         updateManager = AppUpdateManager(
             context = this,
             settingsRepository = settingsRepository,
-            scope = appScope
+            scope = appScope,
+            openUpdateIntentFactory = { apkPath ->
+                Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(MainActivity.EXTRA_OPEN_UPDATE_SHEET, true)
+                    if (!apkPath.isNullOrBlank()) {
+                        putExtra(MainActivity.EXTRA_UPDATE_APK_PATH, apkPath)
+                    }
+                }
+            }
         )
 
         installedAppSource = InstalledAppSource(this)

@@ -2,19 +2,21 @@
 
 基于 **Kotlin + Jetpack Compose + Room + Material Design 3** 构建的原生 Android AI 自动记账应用。
 
-清记的核心理念是 **「先沉淀结构化交易凭证，再做跨应用语义关联」**：同一笔消费触发的多条通知或银行短信（如商户订单通知、微信/支付宝扣款提醒、银行动账短信）不会被机械记成多笔重复账单，而是经过本地去重与预过滤、DeepSeek 自主记账 Agent 决策及本地守卫校验，自动归集为 **1 笔完整账单 + 多条互补凭证**。
+同一笔消费可能同时触发商户订单通知、支付提醒和银行动账短信。清记先在本地过滤、去重，再由 DeepSeek 记账 Agent 查询已有账单，决定新建或关联。关联成功后，多份结构化凭证归入同一笔账单。
 
 ---
 
 ## 核心特性
 
 ### 1. 跨应用交易关联管线
-- **并发零竞态**：采用「并行 AI 识别提取 + 串行 `Mutex` 去重与关联落库」，即使多条支付通知毫秒级同时到达也不会重复建单。
-- **自动合并窗口与静默保护**：首条凭证创建后在固定 2 分钟窗口内自动关联补全；人工修改过的字段会自动锁定，后续凭证合并不会覆盖已确认字段；仅实际发生合并时发送单次汇总提醒。
-- **灵活兜底管理**：支持对误合并凭证进行拆分、对两笔账单进行手动合并，以及处理待确认队列。
+
+- `TransactionPipeline` 先在独立的互斥锁内检查并记录通知指纹。通过去重的事件进入 **串行的 DeepSeek Agent 闭环**，查库、决策、本地校验和事务落库共用一把 `Mutex`。下一条事件可以查到上一条已提交的结果。
+- **人工修改的字段会锁定**，后续自动关联时保留已确认的值。首条凭证创建后的 2 分钟内发生普通合并时，应用会在窗口结束后发送一次汇总提醒。
+- **待确认的凭证**可以关联到已有账单、单独建单或忽略。两笔已保存的账单也可以在详情页手动合并。
 
 ### 2. DeepSeek 专属自主记账 Agent
-- **Tool Calling 与前缀缓存**：固定静态 `system` 提示词与 `tools` 定义以最大化命中服务端前缀缓存（Context Caching），支持最多 3 轮并行只读工具调用（`search_recent_expenses`、`lookup_memory`）并收敛至终结动作（建单、合并、退款抵扣、忽略或交由用户确认）。
+
+- **每条事件最多进行 3 轮模型调用**。同一轮可并行查询近期账单（`search_recent_expenses`）和用户记忆（`lookup_memory`）。Agent 选定建单、合并、退款抵扣、忽略或交由用户确认后，管线执行对应动作。固定的 `system` 提示词与 `tools` 定义可复用服务端前缀缓存。
 - **复杂账务场景覆盖**：
   - 延迟到达的银行动账短信（2 小时窗口反查补全）；
   - 优惠立减/满减导致的实付金额差额修正；
@@ -57,39 +59,36 @@
 
 ## 项目结构
 
+`LedgerApp` 统一装配依赖。自动记账 Agent、截图识别和批量导入共用 OpenAI 兼容协议。业务提取器各自暴露窄接口，`ExpenseAiAssist` 负责单笔截图识别与账单合并，`BatchTransactionExtractor` 从一批文本或图片中提取多笔记录。
+
+界面使用轻量 ViewModel 管理状态。`CaptureDraftViewModel` 管理录入草稿，`BatchImportViewModel` 管理导入进度与审核，`AppShellViewModel` 在导航层共享所选月份和记账完成事件。
+
 ```text
 app/src/main/java/com/solstice/ledger/
-├── data/
-│   ├── apps/          # 本机可启动应用查询、MIUI 应用列表权限检测与白名单卸载清理
-│   ├── db/            # Room 数据库、实体与 DAO（账单、凭证、记忆、失败队列等）
-│   ├── importing/     # 批量导入图片/长图切片与 PDF 预处理器
-│   ├── reminder/      # 合并窗口汇总提醒调度
-│   ├── repository/    # LedgerStore 与 SettingsRepository
-│   └── update/        # GitHub Releases 更新检查、后台 APK 下载与 FileProvider 安装
-├── domain/
-│   ├── agent/         # DeepSeek 自主记账 Agent 与 Tool Calling Schema
-│   ├── analytics/     # 周期统计计算与账单搜索引擎
-│   ├── capture/       # 推荐应用清单、应用白名单判定/排序、通知去重与本地关键词预过滤
-│   ├── importing/     # CSV/XLSX 零依赖解析、批内跨库判重与批量导入引擎
-│   ├── management/    # 账单编辑、合并、拆分与字段锁定管理
-│   ├── matching/      # 核心交易管线（TransactionPipeline）与候选筛选
-│   ├── memory/        # 用户记账习惯自学习模块
-│   ├── model/         # 领域模型、分类体系与金额/时间格式化
-│   ├── recognition/   # 多协议接口解析（OpenAI / Gemini / Anthropic）与 AI 识别器
-│   └── update/        # SemVer 版本比对、GitHub Release 解析与更新日志清洗
-├── service/           # 通知监听、银行短信接收、前台保活与快捷磁贴服务
-└── ui/
-    ├── capture/       # 手动记一笔与识图记账页
-    ├── components/    # 通用 MD3 组件、动效组件与权限检查弹窗
-    ├── detail/        # 账单详情页、新建确认页与按项编辑底部抽屉
-    ├── home/          # 明细首页、月度预算弹窗与月份选择器
-    ├── importing/     # AI 批量导入选源、进度与审核页
-    ├── onboarding/    # 首次启动 4 步引导页
-    ├── search/        # 账单搜索页
-    ├── settings/      # 设置首页、自动记账、AI 模型、记忆、外观与关于二级页
-    ├── stats/         # 统计页、图表组件与下钻列表
-    ├── theme/         # 颜色体系、语义色、字体、圆角与动效规范
-    └── update/        # MD3 版本更新与进度安装底部抽屉
+├── LedgerApp.kt       # 应用依赖装配与通知点击入口
+├── MainActivity.kt    # Android 入口、分享接收与导航宿主
+├── core/
+│   ├── ai/            # OpenAI 兼容客户端、工具调用、截图识别与账单合并
+│   ├── apps/          # 本机应用查询、推荐清单、监听白名单与排序
+│   ├── design/        # 共用 Compose 组件、模型配置表单与权限清单
+│   │   └── theme/     # 主题色、字体、形状与动效规范
+│   ├── ledger/        # 账单编辑、合并、字段保护与提醒调度
+│   ├── media/         # 图片缩放与转码
+│   ├── model/         # 账单、凭证、草稿、管线结果及更新状态
+│   └── store/         # LedgerStore 契约、Room 实现、偏好设置与记忆学习
+├── feature/
+│   ├── autocapture/   # 通知预过滤、去重、DeepSeek Agent 与交易管线
+│   ├── detail/        # 账单详情、字段编辑与新建确认
+│   ├── entry/         # 手动录入、识图草稿与计算器
+│   ├── home/          # 明细首页、月度预算与月份选择
+│   ├── importing/     # 账单文件预处理、批量提取、判重、审核与入库
+│   ├── onboarding/    # 首次启动引导
+│   ├── search/        # 账单搜索引擎与搜索页
+│   ├── settings/      # 自动记账、模型、记忆、外观与关于页面
+│   ├── stats/         # 统计计算、图表、排行与下钻明细
+│   └── update/        # GitHub Releases 检查、下载、安装与更新抽屉
+├── navigation/        # 页面路由、共享月份与跨页面事件
+└── service/           # 通知监听、短信接收、前台保活、快捷磁贴与权限辅助
 ```
 
 ---

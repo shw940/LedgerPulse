@@ -7,14 +7,14 @@
   - **一屏只回答一个问题**：首页管本月支出/预算与流水，统计页管周/月/年分析与 12 个月收支表，设置页按入口分层。
   - **常用操作少一步**：手动记一笔保存后回首页 + 轻量高亮与 Snackbar；详情页默认只读、点哪行改哪行自动保存。
   - **卡片只套一层**：杜绝头卡内部再套灰色圆角底框；用留白、字号与细竖线建立层次。
-- **语义色与色彩调和（`ui/theme/SemanticColors.kt`）**：
+- **语义色与色彩调和（`core/design/theme/SemanticColors.kt`）**：
   - **固定收支语义色**：收入一律使用经主色轻度调和（色相最多旋转 15°）的翠绿（`LedgerSemanticColors.income()`），不再使用 `colorScheme.tertiary`（避免动态紫色主题下收入变玫红与支出/告警打架）；支出与结余使用 `onSurface` 中性色（负结余只靠「−」号表达）；`error` 红色仅保留给超预算、失败横幅等真正需要警示的状态。
   - **20 支出 / 8 收入分类柔和色**：`categoryAccentColors` 全部经过 `LedgerSemanticColors.harmonize(color, primary)` 调和，保证在清透金融蓝 / 清记松石青 / 暖纸鼠尾草 / 跟随系统动态色及深色模式下和谐不刺眼。
 - **标准 MD3 圆角与字号阶梯**：
   - 圆角：`extraSmall = 4dp`、`small = 8dp`、`medium = 12dp`、`large = 16dp`（分组容器、FAB、币种菜单）、`extraLarge = 28dp`（底部抽屉、方案 A 焦点卡与计算器 Dock 顶圆角）；胶囊按钮与搜索条使用 `CircleShape`。
   - 字号收敛为主 4 档：`displaySmall`（主金额）/ `titleMedium` / `bodyMedium` / `labelMedium`，数字开启等宽（`tnum`）。
 
-## 2. 统一动效规范（`ui/theme/Motion.kt` & `MotionComponents.kt`）
+## 2. 统一动效规范（`core/design/theme/Motion.kt` 与 `core/design/MotionComponents.kt`）
 - **原则**：日常高频点击即时响应（≤ 300ms），动效只用来解释因果、方向与状态变化，不做装饰性漂浮/晃动或入场数钱动画；优先在 `graphicsLayer` / Draw 阶段插值避免逐帧重组。
 - **统一缓动与时长**：MD3 `Emphasized` / `EmphasizedDecelerate` / `EmphasizedAccelerate` / `Standard`，时长 `SHORT = 150ms`、`MEDIUM = 300ms`、`LONG = 450ms`。
 - **关键动效映射**：
@@ -26,7 +26,7 @@
   - 记一笔二级分类：**方案 A 容器形变 + GPU 焦外毛玻璃**（`AddExpenseScreen.kt`），点击任意一级圆形图标从真实屏幕坐标物理弹簧形变为居中磨砂卡，背景宫格在 `graphicsLayer` 内微缩 `0.93x` + Android 12+ 原生 GPU `RenderEffect` 模糊，二级细类错峰弹簧弹入。
 
 ## 3. 页面架构与原生 MD3 组件规范
-- **3-Tab 底部导航**：精简为 **明细 / 统计 / 设置**（移除冗余的「总览」Tab，将预算并入明细头卡、年度 12 个月收支表并入统计「年」视图、记账档案移至设置「关于」）。明细与统计（月视图）共享全局当前月份 `LedgerPeriodState.selectedMonth`。
+- **3-Tab 底部导航**：精简为 **明细 / 统计 / 设置**（移除冗余的「总览」Tab，将预算并入明细头卡、年度 12 个月收支表并入统计「年」视图、记账档案移至设置「关于」）。明细与统计（月视图）共享全局当前月份 `AppShellViewModel.selectedMonth`。
 - **明细页（Home）**：
   - 顶栏标题为当前月份 `yyyy年M月 ▾`（点击弹 `MonthPickerSheet`，非当月显示「回本月」），右侧仅在缺监听权限或未选监听应用时展示告警入口 + 搜索图标；列表区支持横向滑动翻月。
   - 单层纯白 `surfaceContainer` 月度头卡：本月支出（大字滚动）→ 单行「收入 │ 结余」→ 预算进度条（剩余与日均可花 / 超支标红 / 点击修改）或未设时「设置月预算」。

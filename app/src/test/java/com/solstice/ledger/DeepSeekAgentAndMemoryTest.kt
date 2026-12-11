@@ -1,42 +1,37 @@
 package com.solstice.ledger
 
-import com.solstice.ledger.data.repository.LedgerStore
-import com.solstice.ledger.domain.agent.AgentChatResponse
-import com.solstice.ledger.domain.agent.AgentToolSchemas
-import com.solstice.ledger.domain.agent.DeepSeekAccountingAgent
-import com.solstice.ledger.domain.agent.DeepSeekToolChatClient
-import com.solstice.ledger.domain.agent.ToolCallRequest
-import com.solstice.ledger.domain.capture.NotificationDeduplicator
-import com.solstice.ledger.domain.capture.NotificationPreFilter
-import com.solstice.ledger.domain.management.ExpenseManager
-import com.solstice.ledger.domain.matching.ExpenseReminderScheduler
-import com.solstice.ledger.domain.matching.PipelineOutcome
-import com.solstice.ledger.domain.matching.TransactionPipeline
-import com.solstice.ledger.domain.memory.MemoryLearner
-import com.solstice.ledger.domain.model.AiEndpointConfig
-import com.solstice.ledger.domain.model.AiSettings
-import com.solstice.ledger.domain.model.CandidateExpenseContext
-import com.solstice.ledger.domain.model.EvidenceMatchStatus
-import com.solstice.ledger.domain.model.EvidenceSourceType
-import com.solstice.ledger.domain.model.Expense
-import com.solstice.ledger.domain.model.ExpenseField
-import com.solstice.ledger.domain.model.ExtractedTransaction
-import com.solstice.ledger.domain.model.FailedNotificationItem
-import com.solstice.ledger.domain.model.MatchDecision
-import com.solstice.ledger.domain.model.MemoryType
-import com.solstice.ledger.domain.model.MergedExpensePayload
-import com.solstice.ledger.domain.model.RawNotificationInput
-import com.solstice.ledger.domain.model.TransactionEvidence
-import com.solstice.ledger.domain.model.TransactionType
-import com.solstice.ledger.domain.model.UserMemory
-import com.solstice.ledger.domain.recognition.ImagePayload
-import com.solstice.ledger.domain.recognition.TransactionRecognizer
+import com.solstice.ledger.core.ai.AgentChatResponse
+import com.solstice.ledger.core.ai.DeepSeekToolChatClient
+import com.solstice.ledger.core.ai.RecognitionException
+import com.solstice.ledger.core.ai.ToolCallRequest
+import com.solstice.ledger.core.ledger.ExpenseManager
+import com.solstice.ledger.core.ledger.ExpenseReminderScheduler
+import com.solstice.ledger.core.model.AiSettings
+import com.solstice.ledger.core.model.EvidenceMatchStatus
+import com.solstice.ledger.core.model.EvidenceSourceType
+import com.solstice.ledger.core.model.Expense
+import com.solstice.ledger.core.model.ExpenseField
+import com.solstice.ledger.core.model.ExpenseItem
+import com.solstice.ledger.core.model.FailedNotificationItem
+import com.solstice.ledger.core.model.MemoryType
+import com.solstice.ledger.core.model.PipelineOutcome
+import com.solstice.ledger.core.model.RawNotificationInput
+import com.solstice.ledger.core.model.TransactionEvidence
+import com.solstice.ledger.core.model.TransactionType
+import com.solstice.ledger.core.store.LedgerStore
+import com.solstice.ledger.core.store.MemoryLearner
+import com.solstice.ledger.core.store.toDomain
+import com.solstice.ledger.core.store.toEntity
+import com.solstice.ledger.feature.autocapture.AgentToolSchemas
+import com.solstice.ledger.feature.autocapture.DeepSeekAccountingAgent
+import com.solstice.ledger.feature.autocapture.NotificationDeduplicator
+import com.solstice.ledger.feature.autocapture.NotificationPreFilter
+import com.solstice.ledger.feature.autocapture.TransactionPipeline
 import com.solstice.ledger.service.SmsTransactionReceiver
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -62,166 +57,6 @@ class DeepSeekAgentAndMemoryTest {
         }
     }
 
-    private class InMemoryAgentStore : LedgerStore {
-        private var nextExpId = 1L
-        private var nextEvId = 1L
-        private var nextFailId = 1L
-        private var nextMemId = 1L
-
-        val expenses = mutableMapOf<Long, Expense>()
-        val evidences = mutableMapOf<Long, TransactionEvidence>()
-        val dedups = mutableListOf<Triple<String, String, Long>>()
-        val failed = mutableMapOf<Long, FailedNotificationItem>()
-        val memories = mutableMapOf<Long, UserMemory>()
-        private val memFlow = MutableStateFlow<List<UserMemory>>(emptyList())
-
-        override fun observeExpenses(): Flow<List<Expense>> = MutableStateFlow(expenses.values.filter { !it.isRefunded })
-        override fun observeExpense(id: Long): Flow<Expense?> = MutableStateFlow(expenses[id])
-        override fun observeEvidencesForExpense(expenseId: Long): Flow<List<TransactionEvidence>> =
-            MutableStateFlow(evidences.values.filter { it.expenseId == expenseId })
-        override fun observePendingEvidences(): Flow<List<TransactionEvidence>> =
-            MutableStateFlow(evidences.values.filter { it.matchStatus == EvidenceMatchStatus.PENDING_REVIEW })
-        override fun observeFailedNotifications(): Flow<List<FailedNotificationItem>> =
-            MutableStateFlow(failed.values.toList())
-
-        override suspend fun insertExpense(expense: Expense): Long {
-            val id = nextExpId++
-            expenses[id] = expense.copy(id = id)
-            return id
-        }
-
-        override suspend fun updateExpense(expense: Expense) {
-            expenses[expense.id] = expense
-        }
-
-        override suspend fun deleteExpense(id: Long) {
-            expenses.remove(id)
-            evidences.entries.removeAll { it.value.expenseId == id }
-        }
-
-        override suspend fun getExpenseById(id: Long): Expense? = expenses[id]
-        override suspend fun getExpensesByIds(ids: List<Long>): List<Expense> = ids.mapNotNull { expenses[it] }
-        override suspend fun getAllExpenses(): List<Expense> = expenses.values.filter { !it.isRefunded }
-
-        override suspend fun findActiveWindowCandidates(currency: String, amountMinor: Long, nowMillis: Long): List<Expense> =
-            expenses.values.filter {
-                !it.isRefunded && it.currency == currency && it.amountMinor == amountMinor &&
-                    it.matchWindowExpiresAt >= nowMillis
-            }
-
-        override suspend fun findExpensesByOrderNo(orderNo: String): List<Expense> =
-            expenses.values.filter { !it.isRefunded && it.orderNo == orderNo && orderNo.isNotBlank() }
-
-        override suspend fun searchRecentExpenses(
-            sinceMillis: Long,
-            untilMillis: Long,
-            amountMin: Long?,
-            amountMax: Long?,
-            keyword: String,
-            transactionType: TransactionType?,
-            limit: Int
-        ): List<Expense> = expenses.values
-            .filter { exp ->
-                !exp.isRefunded &&
-                    exp.occurredAt in sinceMillis..untilMillis &&
-                    (amountMin == null || exp.amountMinor >= amountMin) &&
-                    (amountMax == null || exp.amountMinor <= amountMax) &&
-                    (transactionType == null || exp.transactionType == transactionType) &&
-                    (keyword.isBlank() ||
-                        exp.merchant.contains(keyword, true) ||
-                        exp.purchasePlatform.contains(keyword, true) ||
-                        exp.fundingAccount.contains(keyword, true) ||
-                        exp.note.contains(keyword, true))
-            }
-            .sortedByDescending { it.occurredAt }
-            .take(limit)
-
-        override suspend fun markReminderHandled(expenseId: Long) {
-            expenses[expenseId]?.let { expenses[expenseId] = it.copy(reminderHandled = true) }
-        }
-
-        override suspend fun insertEvidence(evidence: TransactionEvidence): Long {
-            val id = nextEvId++
-            evidences[id] = evidence.copy(id = id)
-            return id
-        }
-
-        override suspend fun updateEvidence(evidence: TransactionEvidence) {
-            evidences[evidence.id] = evidence
-        }
-
-        override suspend fun getEvidenceById(id: Long): TransactionEvidence? = evidences[id]
-        override suspend fun getEvidencesForExpense(expenseId: Long): List<TransactionEvidence> =
-            evidences.values.filter { it.expenseId == expenseId }
-        override suspend fun reassignEvidences(sourceExpenseId: Long, targetExpenseId: Long) {
-            evidences.replaceAll { _, ev ->
-                if (ev.expenseId == sourceExpenseId) ev.copy(expenseId = targetExpenseId) else ev
-            }
-        }
-        override suspend fun deleteEvidencesForExpense(expenseId: Long) {
-            evidences.entries.removeAll { it.value.expenseId == expenseId }
-        }
-        override suspend fun deleteEvidence(id: Long) {
-            evidences.remove(id)
-        }
-
-        override suspend fun hasDedupExactKey(exactKey: String): Boolean = dedups.any { it.first == exactKey }
-        override suspend fun hasRecentDedupFingerprint(fingerprint: String, sinceMillis: Long): Boolean =
-            dedups.any { it.second == fingerprint && it.third >= sinceMillis }
-        override suspend fun recordDedup(exactKey: String, fingerprint: String, receivedAt: Long) {
-            dedups.add(Triple(exactKey, fingerprint, receivedAt))
-        }
-        override suspend fun pruneDedupOlderThan(olderThanMillis: Long) {
-            dedups.removeAll { it.third < olderThanMillis }
-        }
-
-        override suspend fun insertFailedNotification(item: FailedNotificationItem): Long {
-            val id = nextFailId++
-            failed[id] = item.copy(id = id)
-            return id
-        }
-        override suspend fun updateFailedNotification(item: FailedNotificationItem) {
-            failed[item.id] = item
-        }
-        override suspend fun getFailedNotificationById(id: Long): FailedNotificationItem? = failed[id]
-        override suspend fun getAllFailedNotifications(): List<FailedNotificationItem> = failed.values.toList()
-        override suspend fun deleteFailedNotification(id: Long) {
-            failed.remove(id)
-        }
-
-        override fun observeMemories(): Flow<List<UserMemory>> = memFlow
-        override suspend fun getAllMemories(): List<UserMemory> = memories.values.toList()
-        override suspend fun upsertMemory(
-            type: MemoryType,
-            matchKey: String,
-            valuePrimary: String,
-            valueSecondary: String,
-            nowMillis: Long
-        ) {
-            val existing = memories.values.firstOrNull { it.type == type && it.matchKey == matchKey }
-            if (existing != null) {
-                memories[existing.id] = existing.copy(
-                    valuePrimary = valuePrimary,
-                    valueSecondary = valueSecondary,
-                    hitCount = existing.hitCount + 1,
-                    updatedAt = nowMillis
-                )
-            } else {
-                val id = nextMemId++
-                memories[id] = UserMemory(id, type, matchKey, valuePrimary, valueSecondary, 1, nowMillis)
-            }
-            memFlow.value = memories.values.toList()
-        }
-        override suspend fun deleteMemory(id: Long) {
-            memories.remove(id)
-            memFlow.value = memories.values.toList()
-        }
-        override suspend fun clearAllMemories() {
-            memories.clear()
-            memFlow.value = emptyList()
-        }
-    }
-
     private class ScriptedChatClient(
         private val script: (turnIndex: Int, messages: JSONArray, tools: JSONArray) -> AgentChatResponse
     ) : DeepSeekToolChatClient {
@@ -239,32 +74,108 @@ class DeepSeekAgentAndMemoryTest {
         }
     }
 
-    private object DummyRecognizer : TransactionRecognizer {
-        override suspend fun extractFromNotification(input: RawNotificationInput): ExtractedTransaction =
-            throw UnsupportedOperationException()
-        override suspend fun extractFromScreenshots(images: List<ImagePayload>): ExtractedTransaction =
-            throw UnsupportedOperationException()
-        override suspend fun decideMatch(newEvidence: TransactionEvidence, candidates: List<CandidateExpenseContext>): MatchDecision =
-            throw UnsupportedOperationException()
-        override suspend fun mergeIntoExpense(target: Expense, targetEvidences: List<TransactionEvidence>, incomingEvidences: List<TransactionEvidence>): MergedExpensePayload =
-            MergedExpensePayload(
-                merchant = target.merchant,
-                categoryPrimary = target.categoryPrimary,
-                categorySecondary = target.categorySecondary,
-                items = target.items,
-                purchasePlatform = target.purchasePlatform,
-                paymentChannel = target.paymentChannel,
-                fundingAccount = target.fundingAccount,
-                orderNo = target.orderNo,
-                occurredAt = target.occurredAt
-            )
-        override suspend fun fetchModels(config: AiEndpointConfig): Result<List<String>> = Result.success(emptyList())
-        override suspend fun testMultimodalConnection(config: AiEndpointConfig): Result<String> = Result.success("ok")
+    @Test
+    fun `retried bank SMS reaches the agent as SMS and creates evidence with the discount intact`() = runBlocking {
+        val store = InMemoryLedgerStore()
+        val now = 1_700_000_000_000L
+        val client = ScriptedChatClient { call, _, _ ->
+            if (call == 1) throw RecognitionException("网络不可用")
+            val arguments = """
+                {"amount_minor":1500,"merchant":"咖啡店","category_primary":"餐饮","items":[
+                    {"name":"咖啡","unit_price_minor":2000},
+                    {"name":"优惠券","unit_price_minor":-500},
+                    {"name":"赠品","unit_price_minor":0}]}
+            """.trimIndent()
+            AgentChatResponse("", listOf(ToolCallRequest("create", AgentToolSchemas.TOOL_CREATE_EXPENSE, arguments)))
+        }
+        val agent = DeepSeekAccountingAgent(client, store, { AiSettings() })
+        val pipeline = TransactionPipeline(store, agent, { AiSettings() }, clock = { now })
+        val input = RawNotificationInput(
+            SmsTransactionReceiver.SMS_VIRTUAL_PACKAGE, "银行短信", "sms-1", now, "95555", "消费15.00元",
+            sourceType = EvidenceSourceType.SMS
+        )
+        val failed = pipeline.processNotification(input) as PipelineOutcome.FailedQueued
+        val queued = store.getFailedNotificationById(failed.failedItemId)!!
+        assertEquals(EvidenceSourceType.SMS, queued.sourceType)
+        assertEquals("SMS", queued.toEntity().sourceType)
+
+        val created = pipeline.retryFailedNotification(failed.failedItemId) as PipelineOutcome.CreatedNew
+        val retryMessage = client.capturedMessages.last().getJSONObject(1)
+        assertEquals("SMS", JSONObject(retryMessage.getString("content")).getString("source_type"))
+        val evidence = store.getEvidencesForExpense(created.expenseId).single()
+        assertEquals(EvidenceSourceType.SMS, evidence.sourceType)
+        val expected = listOf(ExpenseItem("咖啡", 1, 2000L), ExpenseItem("优惠券", 1, -500L), ExpenseItem("赠品"))
+        assertEquals(expected, store.getExpenseById(created.expenseId)!!.items)
+        assertEquals(expected, evidence.items)
+        assertTrue(store.getAllFailedNotifications().isEmpty())
+    }
+
+    @Test
+    fun `legacy failed SMS uses the virtual package only when the stored source is empty`() {
+        val legacy = FailedNotificationItem(
+            packageName = "system.sms", appName = "银行短信", notificationKey = "sms", postTime = 1L,
+            title = "95555", body = "消费15元", eventFingerprint = "sms", errorMessage = "离线", failedAt = 1L
+        ).toEntity().copy(sourceType = "")
+        assertEquals(EvidenceSourceType.SMS, legacy.toDomain().sourceType)
+        assertEquals(EvidenceSourceType.NOTIFICATION, legacy.copy(packageName = "com.android.mms").toDomain().sourceType)
+        assertEquals(EvidenceSourceType.NOTIFICATION, legacy.copy(sourceType = "NOTIFICATION").toDomain().sourceType)
+    }
+
+    @Test
+    fun `recent expense search fetches sources in one batch and keeps candidates without evidence`() = runBlocking {
+        val backing = InMemoryLedgerStore()
+        val batches = mutableListOf<List<Long>>()
+        val store = object : LedgerStore by backing {
+            override suspend fun getEvidencesForExpenses(expenseIds: List<Long>): Map<Long, List<TransactionEvidence>> {
+                batches.add(expenseIds)
+                return backing.getEvidencesForExpenses(expenseIds)
+            }
+
+            override suspend fun getEvidencesForExpense(expenseId: Long): List<TransactionEvidence> =
+                error("搜索工具应批量读取候选凭证")
+        }
+        val now = 1_700_000_000_000L
+        val expense = Expense(
+            amountMinor = 1500, merchant = "咖啡店", categoryPrimary = "餐饮", categorySecondary = "",
+            occurredAt = now, createdAt = now, updatedAt = now, matchWindowExpiresAt = now
+        )
+        val first = store.insertExpense(expense)
+        val second = store.insertExpense(expense.copy(occurredAt = now - 1))
+        val evidence = TransactionEvidence(
+            expenseId = first, sourceType = EvidenceSourceType.NOTIFICATION, sourceAppPackage = "com.tencent.mm",
+            sourceAppName = "微信", eventFingerprint = "wechat", amountMinor = 1500, occurredAt = now,
+            receivedAt = now, matchStatus = EvidenceMatchStatus.MATCHED
+        )
+        store.insertEvidence(evidence)
+        store.insertEvidence(evidence.copy(
+            sourceType = EvidenceSourceType.SMS, sourceAppPackage = "system.sms", sourceAppName = "银行短信",
+            eventFingerprint = "sms", receivedAt = now - 1
+        ))
+        val client = ScriptedChatClient { turn, _, _ ->
+            val call = if (turn == 1) {
+                ToolCallRequest("search", AgentToolSchemas.TOOL_SEARCH_RECENT_EXPENSES, """{"window_hours":2}""")
+            } else {
+                ToolCallRequest("ignore", AgentToolSchemas.TOOL_IGNORE_EVENT, """{"reason":"测试查询结果"}""")
+            }
+            AgentChatResponse("", listOf(call))
+        }
+        DeepSeekAccountingAgent(client, store, { AiSettings() }).decide(
+            RawNotificationInput("system.sms", "银行短信", "search", now, "95555", "消费15.00元")
+        )
+
+        assertEquals(listOf(listOf(first, second)), batches)
+        val toolMessage = client.capturedMessages.last().getJSONObject(3)
+        val candidates = JSONObject(toolMessage.getString("content")).getJSONArray("expenses")
+        assertEquals(first, candidates.getJSONObject(0).getLong("id"))
+        val sources = candidates.getJSONObject(0).getJSONArray("existing_source_packages")
+        assertEquals(listOf("system.sms", "com.tencent.mm"), (0 until sources.length()).map { sources.getString(it) })
+        assertEquals(second, candidates.getJSONObject(1).getLong("id"))
+        assertEquals(0, candidates.getJSONObject(1).getJSONArray("existing_source_packages").length())
     }
 
     @Test
     fun `agent handles delayed SMS discount correction, respects amount lock, and keeps prefix cache static`() = runBlocking {
-        val store = InMemoryAgentStore()
+        val store = InMemoryLedgerStore()
         val reminders = RecordingReminderScheduler()
         var now = 1_700_000_000_000L
 
@@ -321,7 +232,7 @@ class DeepSeekAgentAndMemoryTest {
         }
 
         val agent = DeepSeekAccountingAgent(client, store, { AiSettings() })
-        val pipeline = TransactionPipeline(store, DummyRecognizer, { AiSettings() }, reminders, { now }, agent)
+        val pipeline = TransactionPipeline(store, agent, { AiSettings() }, reminders, { now })
 
         val smsInput = RawNotificationInput(
             packageName = SmsTransactionReceiver.SMS_VIRTUAL_PACKAGE,
@@ -359,8 +270,8 @@ class DeepSeekAgentAndMemoryTest {
             )
         }
         val lockPipeline = TransactionPipeline(
-            store, DummyRecognizer, { AiSettings() }, reminders, { now + 5_000L },
-            DeepSeekAccountingAgent(lockClient, store, { AiSettings() })
+            store, DeepSeekAccountingAgent(lockClient, store, { AiSettings() }),
+            { AiSettings() }, reminders, { now + 5_000L }
         )
         lockPipeline.processNotification(smsInput.copy(notificationKey = "sms|95555|2", body = "尾号1234扣款12.00元"))
         assertEquals(1590L, store.getExpenseById(origId)!!.amountMinor)
@@ -368,7 +279,7 @@ class DeepSeekAgentAndMemoryTest {
 
     @Test
     fun `agent applies full and partial refunds, ignores internal transfer, and defers on max turns`() = runBlocking {
-        val store = InMemoryAgentStore()
+        val store = InMemoryLedgerStore()
         val reminders = RecordingReminderScheduler()
         val baseTime = 1_700_000_000_000L
 
@@ -415,13 +326,15 @@ class DeepSeekAgentAndMemoryTest {
             store,
             { AiSettings() }
         )
-        val p1 = TransactionPipeline(store, DummyRecognizer, { AiSettings() }, reminders, { refundTime }, fullRefundAgent)
+        val p1 = TransactionPipeline(store, fullRefundAgent, { AiSettings() }, reminders, { refundTime })
         val out1 = p1.processNotification(
             RawNotificationInput("com.taobao.taobao", "淘宝", "k1", refundTime, "退款成功", "您购买的商品已原路退回59.00元")
         )
         assertTrue(out1 is PipelineOutcome.RefundApplied && out1.isFullReversal)
         assertTrue(store.getExpenseById(orderA)!!.isRefunded)
-        assertFalse(store.getAllExpenses().any { it.id == orderA }) // 退出有效支出统计
+        assertFalse(store.getAllExpenses().any { it.id == orderA })
+        assertFalse(store.observeExpenses().first().any { it.id == orderA })
+        assertTrue(store.observeExpense(orderA).first()!!.isRefunded)
         assertEquals(1, reminders.immediate.size)
 
         // 2. 部分退款扣减 orderB 净额（5000 - 1500 = 3500）
@@ -441,7 +354,7 @@ class DeepSeekAgentAndMemoryTest {
             store,
             { AiSettings() }
         )
-        val p2 = TransactionPipeline(store, DummyRecognizer, { AiSettings() }, reminders, { refundTime + 10_000L }, partialRefundAgent)
+        val p2 = TransactionPipeline(store, partialRefundAgent, { AiSettings() }, reminders, { refundTime + 10_000L })
         val out2 = p2.processNotification(
             RawNotificationInput("com.sankuai.meituan", "美团", "k2", refundTime + 10_000L, "美团退款", "已退回15.00元至原支付账户")
         )
@@ -466,7 +379,7 @@ class DeepSeekAgentAndMemoryTest {
             store,
             { AiSettings() }
         )
-        val p3 = TransactionPipeline(store, DummyRecognizer, { AiSettings() }, reminders, { refundTime + 20_000L }, ignoreAgent)
+        val p3 = TransactionPipeline(store, ignoreAgent, { AiSettings() }, reminders, { refundTime + 20_000L })
         val out3 = p3.processNotification(
             RawNotificationInput("cmb.pb", "招商银行", "k3", refundTime + 20_000L, "信用卡还款", "您向尾号5678信用卡还款2000.00元成功")
         )
@@ -484,7 +397,7 @@ class DeepSeekAgentAndMemoryTest {
             { AiSettings() },
             maxTurns = 3
         )
-        val p4 = TransactionPipeline(store, DummyRecognizer, { AiSettings() }, reminders, { refundTime + 30_000L }, loopAgent)
+        val p4 = TransactionPipeline(store, loopAgent, { AiSettings() }, reminders, { refundTime + 30_000L })
         val out4 = p4.processNotification(
             RawNotificationInput("cmb.pb", "招商银行", "k4", refundTime + 30_000L, "扣款提醒", "您尾号1234储蓄卡消费88.00元")
         )
@@ -520,7 +433,7 @@ class DeepSeekAgentAndMemoryTest {
         assertTrue(NotificationPreFilter.evaluate(refundSms, settings).allowed)
 
         // 双通道短信去重：同一条银行短信先到短信通知栏，2 秒后到原生 SMS 广播 -> 第 2 次直接去重
-        val store = InMemoryAgentStore()
+        val store = InMemoryLedgerStore()
         val dedup = NotificationDeduplicator(store)
         val t0 = 1_700_000_000_000L
         val smsBody = "【招商银行】您尾号1234储蓄卡快捷支付消费18.90元"
@@ -550,7 +463,7 @@ class DeepSeekAgentAndMemoryTest {
 
     @Test
     fun `memory learner silently captures merchant category, alias and own card last4`() = runBlocking {
-        val store = InMemoryAgentStore()
+        val store = InMemoryLedgerStore()
         val now = 1_700_000_000_000L
         val expId = store.insertExpense(
             Expense(
@@ -564,7 +477,7 @@ class DeepSeekAgentAndMemoryTest {
                 matchWindowExpiresAt = now + 120_000L
             )
         )
-        val manager = ExpenseManager(store, DummyRecognizer, clock = { now + 5_000L })
+        val manager = ExpenseManager(store, TestExpenseAiAssist, clock = { now + 5_000L })
         manager.updateExpense(
             expenseId = expId,
             amountMinor = 1890,

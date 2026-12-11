@@ -1,30 +1,23 @@
 package com.solstice.ledger
 
-import com.solstice.ledger.domain.importing.BatchCandidateStatus
-import com.solstice.ledger.domain.importing.BatchChunk
-import com.solstice.ledger.domain.importing.BatchDuplicateDetector
-import com.solstice.ledger.domain.importing.BatchExtractionResult
-import com.solstice.ledger.domain.importing.BatchImportEngine
-import com.solstice.ledger.domain.importing.BatchImportItem
-import com.solstice.ledger.domain.importing.RawBatchRecord
-import com.solstice.ledger.domain.importing.TabularBillParser
-import com.solstice.ledger.domain.model.AiEndpointConfig
-import com.solstice.ledger.domain.model.CandidateExpenseContext
-import com.solstice.ledger.domain.model.EvidenceSourceType
-import com.solstice.ledger.domain.model.Expense
-import com.solstice.ledger.domain.model.ExpenseItem
-import com.solstice.ledger.domain.model.ExpenseItemCodec
-import com.solstice.ledger.domain.model.ExtractedTransaction
-import com.solstice.ledger.domain.model.MatchDecision
-import com.solstice.ledger.domain.model.MergedExpensePayload
-import com.solstice.ledger.domain.model.MoneyFormatters
-import com.solstice.ledger.domain.model.RawNotificationInput
-import com.solstice.ledger.domain.model.TransactionEvidence
-import com.solstice.ledger.domain.model.TransactionType
-import com.solstice.ledger.domain.recognition.ImagePayload
-import com.solstice.ledger.domain.recognition.MultiProtocolAiRecognizer
-import com.solstice.ledger.domain.recognition.RecognitionException
-import com.solstice.ledger.domain.recognition.TransactionRecognizer
+import com.solstice.ledger.core.ai.ImagePayload
+import com.solstice.ledger.core.ai.RecognitionException
+import com.solstice.ledger.core.model.EvidenceSourceType
+import com.solstice.ledger.core.model.Expense
+import com.solstice.ledger.core.model.ExpenseItem
+import com.solstice.ledger.core.model.ExpenseItemCodec
+import com.solstice.ledger.core.model.MoneyFormatters
+import com.solstice.ledger.core.model.TransactionType
+import com.solstice.ledger.feature.importing.BatchAiExtractor
+import com.solstice.ledger.feature.importing.BatchCandidateStatus
+import com.solstice.ledger.feature.importing.BatchChunk
+import com.solstice.ledger.feature.importing.BatchDuplicateDetector
+import com.solstice.ledger.feature.importing.BatchExtractionResult
+import com.solstice.ledger.feature.importing.BatchImportEngine
+import com.solstice.ledger.feature.importing.BatchImportItem
+import com.solstice.ledger.feature.importing.BatchTransactionExtractor
+import com.solstice.ledger.feature.importing.RawBatchRecord
+import com.solstice.ledger.feature.importing.TabularBillParser
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,6 +27,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.charset.Charset
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -138,7 +132,7 @@ class BatchImportTest {
             ```
         """.trimIndent()
 
-        val result = MultiProtocolAiRecognizer.parseBatchExtractionJson(
+        val result = BatchAiExtractor.parseBatchExtractionJson(
             content = rawJson,
             defaultTime = 1_700_000_000_000L,
             tag = "deepseek-v4"
@@ -232,71 +226,58 @@ class BatchImportTest {
     fun `batch engine supports partial failure retry and atomic batch commit`() = runBlocking {
         val store = InMemoryLedgerStore()
         var failChunk2Once = true
-        val fakeRecognizer = object : TransactionRecognizer {
-            override suspend fun extractFromNotification(input: RawNotificationInput) = error("unused")
-            override suspend fun extractFromScreenshots(images: List<ImagePayload>) = error("unused")
-            override suspend fun decideMatch(newEvidence: TransactionEvidence, candidates: List<CandidateExpenseContext>): MatchDecision = error("unused")
-            override suspend fun mergeIntoExpense(target: Expense, targetEvidences: List<TransactionEvidence>, incomingEvidences: List<TransactionEvidence>): MergedExpensePayload = error("unused")
-            override suspend fun fetchModels(config: AiEndpointConfig) = Result.success(emptyList<String>())
-            override suspend fun testMultimodalConnection(config: AiEndpointConfig) = Result.success("ok")
-
-            override suspend fun extractBatchFromTextChunk(
-                chunkText: String,
-                headerHint: String,
-                sourceLabel: String
-            ): BatchExtractionResult {
-                if (chunkText.contains("CHUNK_2") && failChunk2Once) {
-                    failChunk2Once = false
-                    throw RecognitionException("网络波动超时")
-                }
-                val records = when {
-                    chunkText.contains("CHUNK_1") -> listOf(
-                        RawBatchRecord(
-                            status = BatchCandidateStatus.VALID,
-                            transactionType = TransactionType.EXPENSE,
-                            amountMinor = 2500,
-                            merchant = "沙县小吃",
-                            categoryPrimary = "餐饮",
-                            categorySecondary = "正餐",
-                            occurredAt = 1_765_000_000_000L
-                        ),
-                        RawBatchRecord(
-                            status = BatchCandidateStatus.SKIPPED,
-                            skipReason = "信用卡还款",
-                            transactionType = TransactionType.EXPENSE,
-                            amountMinor = 100000,
-                            merchant = "招商银行信用卡",
-                            occurredAt = 1_765_000_100_000L
-                        )
-                    )
-                    chunkText.contains("CHUNK_2") -> listOf(
-                        RawBatchRecord(
-                            status = BatchCandidateStatus.VALID,
-                            transactionType = TransactionType.INCOME,
-                            amountMinor = 4200,
-                            merchant = "京东退款",
-                            categoryPrimary = "退款",
-                            categorySecondary = "购物退款",
-                            occurredAt = 1_765_100_000_000L
-                        )
-                    )
-                    else -> listOf(
-                        RawBatchRecord(
-                            status = BatchCandidateStatus.VALID,
-                            transactionType = TransactionType.EXPENSE,
-                            amountMinor = 600,
-                            merchant = "地铁出行",
-                            categoryPrimary = "交通",
-                            categorySecondary = "地铁公交",
-                            occurredAt = 1_765_050_000_000L
-                        )
-                    )
-                }
-                return BatchExtractionResult(records = records, recognizerTag = "fake-batch")
+        val fakeExtractor = TextBatchExtractor { chunkText ->
+            if (chunkText.contains("CHUNK_2") && failChunk2Once) {
+                failChunk2Once = false
+                throw RecognitionException("网络波动超时")
             }
+            val records = when {
+                chunkText.contains("CHUNK_1") -> listOf(
+                    RawBatchRecord(
+                        status = BatchCandidateStatus.VALID,
+                        transactionType = TransactionType.EXPENSE,
+                        amountMinor = 2500,
+                        merchant = "沙县小吃",
+                        categoryPrimary = "餐饮",
+                        categorySecondary = "正餐",
+                        occurredAt = 1_765_000_000_000L
+                    ),
+                    RawBatchRecord(
+                        status = BatchCandidateStatus.SKIPPED,
+                        skipReason = "信用卡还款",
+                        transactionType = TransactionType.EXPENSE,
+                        amountMinor = 100000,
+                        merchant = "招商银行信用卡",
+                        occurredAt = 1_765_000_100_000L
+                    )
+                )
+                chunkText.contains("CHUNK_2") -> listOf(
+                    RawBatchRecord(
+                        status = BatchCandidateStatus.VALID,
+                        transactionType = TransactionType.INCOME,
+                        amountMinor = 4200,
+                        merchant = "京东退款",
+                        categoryPrimary = "退款",
+                        categorySecondary = "购物退款",
+                        occurredAt = 1_765_100_000_000L
+                    )
+                )
+                else -> listOf(
+                    RawBatchRecord(
+                        status = BatchCandidateStatus.VALID,
+                        transactionType = TransactionType.EXPENSE,
+                        amountMinor = 600,
+                        merchant = "地铁出行",
+                        categoryPrimary = "交通",
+                        categorySecondary = "地铁公交",
+                        occurredAt = 1_765_050_000_000L
+                    )
+                )
+            }
+            BatchExtractionResult(records = records, recognizerTag = "fake-batch")
         }
 
-        val engine = BatchImportEngine(store = store, recognizer = fakeRecognizer, clock = { 1_765_200_000_000L })
+        val engine = BatchImportEngine(store = store, extractor = fakeExtractor, clock = { 1_765_200_000_000L })
         val chunks = listOf(
             BatchChunk.TextChunk(0, "bill.csv", "", "CHUNK_1", 2, 1, 3),
             BatchChunk.TextChunk(1, "bill.csv", "", "CHUNK_2", 1, 2, 3),
@@ -327,6 +308,70 @@ class BatchImportTest {
         val evidences = savedExpenses.flatMap { store.getEvidencesForExpense(it.id) }
         assertEquals(3, evidences.size)
         assertTrue(evidences.all { it.sourceType == EvidenceSourceType.BATCH_IMPORT })
+    }
+
+    @Test
+    fun `stopping after the first chunk retains all of its records and leaves later chunks unprocessed`() = runBlocking {
+        val stopRequested = AtomicBoolean(false)
+        val processed = mutableListOf<String>()
+        val records = listOf(
+            RawBatchRecord(
+                status = BatchCandidateStatus.VALID,
+                transactionType = TransactionType.EXPENSE,
+                amountMinor = 2500L,
+                merchant = "沙县小吃",
+                occurredAt = 1_765_000_000_000L
+            ),
+            RawBatchRecord(
+                status = BatchCandidateStatus.SKIPPED,
+                skipReason = "信用卡还款",
+                transactionType = TransactionType.EXPENSE,
+                amountMinor = 100_000L,
+                merchant = "招商银行信用卡",
+                occurredAt = 1_765_000_100_000L
+            )
+        )
+        val extractor = TextBatchExtractor { chunkText ->
+            processed.add(chunkText)
+            stopRequested.set(true)
+            BatchExtractionResult(records = records, recognizerTag = "fake-batch")
+        }
+        val engine = BatchImportEngine(store = InMemoryLedgerStore(), extractor = extractor)
+        val chunks = listOf(
+            BatchChunk.TextChunk(0, "bill.csv", "", "CHUNK_1", 2, 1, 3),
+            BatchChunk.TextChunk(1, "bill.csv", "", "CHUNK_2", 1, 2, 3),
+            BatchChunk.TextChunk(2, "bill.csv", "", "CHUNK_3", 1, 3, 3)
+        )
+
+        val partialItems = mutableListOf<List<BatchImportItem>>()
+        val summary = engine.runChunks(
+            chunks,
+            isStopRequested = stopRequested::get,
+            onPartialSummary = { partialItems.add(it.items) }
+        )
+
+        assertTrue(summary.cancelled)
+        assertEquals(listOf("CHUNK_1"), processed)
+        assertTrue(summary.failedChunks.isEmpty())
+        assertEquals(records.map { it.merchant }, summary.items.map { it.merchant })
+        assertEquals(records.map { it.amountMinor }, summary.items.map { it.amountMinor })
+        assertEquals(records.map { it.status }, summary.items.map { it.status })
+        assertEquals(listOf(summary.items), partialItems)
+    }
+
+    private class TextBatchExtractor(
+        private val extractText: (String) -> BatchExtractionResult
+    ) : BatchTransactionExtractor {
+        override suspend fun extractBatchFromTextChunk(
+            chunkText: String,
+            headerHint: String,
+            sourceLabel: String
+        ): BatchExtractionResult = extractText(chunkText)
+
+        override suspend fun extractBatchFromImages(
+            images: List<ImagePayload>,
+            sourceLabel: String
+        ): BatchExtractionResult = error("测试仅使用文本分片")
     }
 
     @Test
