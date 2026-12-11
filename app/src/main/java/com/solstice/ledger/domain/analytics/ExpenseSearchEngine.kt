@@ -36,11 +36,8 @@ data class ExpenseSearchFilter(
 
 data class ExpenseSearchResult(
     val expenses: List<Expense>,
-    val totalByCurrency: Map<String, Long>,
-    val availablePlatforms: List<String> = emptyList(),
-    val availablePaymentMethods: List<String> = emptyList(),
-    val availableChannels: List<String> = emptyList(),
-    val availableAccounts: List<String> = emptyList()
+    val expenseTotalByCurrency: Map<String, Long>,
+    val incomeTotalByCurrency: Map<String, Long>
 )
 
 /**
@@ -55,30 +52,6 @@ object ExpenseSearchEngine {
         filter: ExpenseSearchFilter,
         currentMonth: YearMonth = YearMonth.now()
     ): ExpenseSearchResult {
-        val availablePlatforms = allExpenses
-            .map { it.purchasePlatform.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .sorted()
-
-        val availablePaymentMethods = allExpenses
-            .map { it.paymentMethodDisplay().trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .sorted()
-
-        val availableChannels = allExpenses
-            .map { it.paymentChannel.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .sorted()
-
-        val availableAccounts = allExpenses
-            .map { it.fundingAccount.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .sorted()
-
         val (monthStart, monthEnd) = LedgerTimeFormatters.monthRangeMillis(currentMonth)
         val q = filter.query.trim()
 
@@ -114,17 +87,20 @@ object ExpenseSearchEngine {
             ExpenseSortOrder.AMOUNT_ASC -> filtered.sortedWith(compareBy<Expense> { it.amountMinor }.thenByDescending { it.occurredAt })
         }
 
-        val totals = sorted
-            .groupBy { it.currency }
-            .mapValues { (_, list) -> list.sumOf { it.amountMinor } }
+        val expenseTotals = mutableMapOf<String, Long>()
+        val incomeTotals = mutableMapOf<String, Long>()
+        for (expense in sorted) {
+            val totals = when (expense.transactionType) {
+                TransactionType.EXPENSE -> expenseTotals
+                TransactionType.INCOME -> incomeTotals
+            }
+            totals[expense.currency] = totals.getOrDefault(expense.currency, 0L) + expense.amountMinor
+        }
 
         return ExpenseSearchResult(
             expenses = sorted,
-            totalByCurrency = totals,
-            availablePlatforms = availablePlatforms,
-            availablePaymentMethods = availablePaymentMethods,
-            availableChannels = availableChannels,
-            availableAccounts = availableAccounts
+            expenseTotalByCurrency = expenseTotals,
+            incomeTotalByCurrency = incomeTotals
         )
     }
 }

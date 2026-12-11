@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -92,6 +93,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        @Suppress("DEPRECATION")
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         handleIncomingIntent(intent)
         refreshPermissions()
 
@@ -271,7 +274,12 @@ private fun LedgerAppRoot(
     val updateState by app.updateManager.state.collectAsStateWithLifecycle()
     val updateSheetVisible by app.updateManager.sheetVisible.collectAsStateWithLifecycle()
     val badgeRelease by app.updateManager.badgeRelease.collectAsStateWithLifecycle()
-    val expensesOrNull by app.store.observeExpenses().collectAsStateWithLifecycle(initialValue = null)
+    val expensesOrNull by remember { app.store.observeExpenses() }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val pendingEvidences by remember { app.store.observePendingEvidences() }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val failedItems by remember { app.store.observeFailedNotifications() }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
     // 一旦进入首次启动引导，保持引导会话直到用户完成或跳过（防止在第二步保存 API Key 时被提前踢出）
     var onboardingSessionActive by rememberSaveable { mutableStateOf(false) }
 
@@ -418,31 +426,45 @@ private fun LedgerAppRoot(
                             }
                         },
                         popEnterTransition = {
-                            fadeIn(
-                                animationSpec = LedgerMotion.enterSpec(200),
-                                initialAlpha = 0.94f
-                            )
+                            if (initialState.destination.route in Routes.TOP_LEVEL && targetState.destination.route in Routes.TOP_LEVEL) {
+                                fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM))
+                            } else {
+                                fadeIn(
+                                    animationSpec = LedgerMotion.enterSpec(200),
+                                    initialAlpha = 0.94f
+                                )
+                            }
                         },
                         popExitTransition = {
-                            slideOutHorizontally(
-                                animationSpec = LedgerMotion.exitSpec(200),
-                                targetOffsetX = { fullWidth -> fullWidth / 8 }
-                            ) + fadeOut(LedgerMotion.exitSpec())
+                            if (initialState.destination.route in Routes.TOP_LEVEL && targetState.destination.route in Routes.TOP_LEVEL) {
+                                fadeOut(LedgerMotion.fadeSpec())
+                            } else {
+                                slideOutHorizontally(
+                                    animationSpec = LedgerMotion.exitSpec(200),
+                                    targetOffsetX = { fullWidth -> fullWidth / 8 }
+                                ) + fadeOut(LedgerMotion.exitSpec())
+                            }
                         }
                     ) {
                         composable(Routes.HOME) {
-                            val pendingEvidences by app.store.observePendingEvidences().collectAsStateWithLifecycle(initialValue = emptyList())
-                            val failedItems by app.store.observeFailedNotifications().collectAsStateWithLifecycle(initialValue = emptyList())
-
                             HomeScreen(
                                 expenses = expenses,
+                                isLoading = expensesOrNull == null,
                                 pendingEvidences = pendingEvidences,
                                 failedItems = failedItems,
                                 hasListenerPermission = permissionStatus.notificationListenerGranted,
+                                hasMonitoredApps = !settings.listenerEnabled || settings.monitoredPackages.isNotEmpty(),
                                 monthlyBudgetMinor = settings.monthlyBudgetMinor,
                                 onExpenseClick = { id -> navController.navigate(Routes.detail(id)) },
                                 onOpenSearch = { navController.navigate(Routes.SEARCH) { launchSingleTop = true } },
                                 onOpenListenerPermission = { showPermissionSheet = true },
+                                onOpenMonitoredApps = {
+                                    navController.navigate(Routes.SETTINGS) {
+                                        popUpTo(Routes.HOME) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
                                 onMergePending = { evidenceId, targetId ->
                                     app.expenseManager.resolvePendingMerge(evidenceId, targetId)
                                 },
@@ -486,7 +508,8 @@ private fun LedgerAppRoot(
                         }
 
                         composable(Routes.SETTINGS) {
-                            val memories by app.store.observeMemories().collectAsStateWithLifecycle(initialValue = emptyList())
+                            val memories by remember { app.store.observeMemories() }
+                                .collectAsStateWithLifecycle(initialValue = emptyList())
 
                             SettingsScreen(
                                 settings = settings,
@@ -552,7 +575,8 @@ private fun LedgerAppRoot(
                             arguments = listOf(navArgument("expenseId") { type = NavType.LongType })
                         ) { entry ->
                             val expenseId = entry.arguments?.getLong("expenseId") ?: -1L
-                            val expense by app.store.observeExpense(expenseId).collectAsStateWithLifecycle(initialValue = null)
+                            val expense by remember(expenseId) { app.store.observeExpense(expenseId) }
+                                .collectAsStateWithLifecycle(initialValue = null)
 
                             ExpenseDetailScreen(
                                 expense = expense,
@@ -732,9 +756,9 @@ private fun LedgerAppRoot(
                             NavigationBarItem(
                                 selected = currentRoute == Routes.HOME,
                                 onClick = {
-                                    navController.navigate(Routes.HOME) {
-                                        popUpTo(Routes.HOME) { inclusive = true }
-                                        launchSingleTop = true
+                                    if (navController.currentDestination?.route != Routes.HOME) {
+                                        // 起始目的地可能映射到离开 Tab 的已保存栈，直接返回现有首页条目。
+                                        navController.popBackStack(Routes.HOME, inclusive = false, saveState = true)
                                     }
                                 },
                                 icon = { Icon(Icons.AutoMirrored.Rounded.ReceiptLong, contentDescription = "明细") },

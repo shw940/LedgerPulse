@@ -13,10 +13,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -24,7 +23,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -81,7 +83,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -92,10 +93,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -117,6 +118,7 @@ import com.solstice.ledger.ui.components.CurrencyDropdownMenu
 import com.solstice.ledger.ui.components.categoryAccentColors
 import com.solstice.ledger.ui.components.categoryIcon
 import com.solstice.ledger.ui.components.pressScaleEffect
+import com.solstice.ledger.ui.components.rememberLedgerHaptics
 import com.solstice.ledger.ui.detail.PendingExpenseDraft
 import com.solstice.ledger.ui.theme.LedgerMotion
 import com.solstice.ledger.ui.theme.LedgerSemanticColors
@@ -124,6 +126,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -232,6 +235,8 @@ fun AddExpenseScreen(
     val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberLedgerHaptics()
+    val amountAlpha = remember { Animatable(1f) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     var transactionType by remember { mutableStateOf(TransactionType.EXPENSE) }
@@ -242,10 +247,10 @@ fun AddExpenseScreen(
     var focusedPrimary by remember { mutableStateOf<String?>(null) }
     var renderedPrimary by remember { mutableStateOf<String?>(null) }
     val morphProgress = remember { Animatable(0f) }
-    var stageBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    var stageCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
     var originCenterInStage by remember { mutableStateOf(Offset.Zero) }
-    val cellBoundsInRoot = remember { mutableStateMapOf<String, Rect>() }
+    val cellCoordinates = remember(transactionType) { HashMap<String, LayoutCoordinates>() }
 
     var expression by remember { mutableStateOf("") }
     var currency by remember { mutableStateOf("CNY") }
@@ -276,7 +281,6 @@ fun AddExpenseScreen(
     // 切换支出/收入时重置分类并收起焦外浮卡
     LaunchedEffect(transactionType) {
         focusedPrimary = null
-        cellBoundsInRoot.clear()
         if (categoryPrimary !in primaryCategories) {
             categoryPrimary = CategoryTaxonomy.defaultCategory(transactionType)
             categorySecondary = ""
@@ -290,18 +294,12 @@ fun AddExpenseScreen(
             renderedPrimary = target
             morphProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.76f,
-                    stiffness = 420f
-                )
+                animationSpec = LedgerMotion.morphOpen
             )
         } else if (renderedPrimary != null) {
             morphProgress.animateTo(
                 targetValue = 0f,
-                animationSpec = spring(
-                    dampingRatio = 0.92f,
-                    stiffness = 560f
-                )
+                animationSpec = LedgerMotion.morphClose
             )
             renderedPrimary = null
         }
@@ -312,20 +310,32 @@ fun AddExpenseScreen(
     }
 
     fun openFocusCardFor(cat: String) {
-        val iconRect = cellBoundsInRoot[cat]
-        originCenterInStage = if (iconRect != null && stageBoundsInRoot != Rect.Zero) {
-            Offset(
-                x = iconRect.center.x - stageBoundsInRoot.left,
-                y = iconRect.center.y - stageBoundsInRoot.top
-            )
+        val icon = cellCoordinates[cat]
+        val stage = stageCoordinates
+        originCenterInStage = if (icon != null && icon.isAttached && stage != null && stage.isAttached) {
+            icon.boundsInRoot().center - stage.boundsInRoot().topLeft
         } else {
             Offset(stageSize.width / 2f, stageSize.height / 2f)
         }
         focusedPrimary = cat
     }
 
-    fun dismissFocusIfOpen() {
-        if (focusedPrimary != null) focusedPrimary = null
+    fun appendNumber(key: Char) {
+        focusedPrimary = null
+        val next = if (key == '.') {
+            LedgerCalculator.appendDot(expression)
+        } else {
+            LedgerCalculator.appendDigit(expression, key)
+        }
+        if (next == expression) {
+            haptics.reject()
+            scope.launch {
+                amountAlpha.snapTo(0.55f)
+                amountAlpha.animateTo(1f, LedgerMotion.fadeSpec(LedgerMotion.SHORT))
+            }
+        } else {
+            expression = next
+        }
     }
 
     fun runVlmOnUris(uris: List<Uri>) {
@@ -550,9 +560,7 @@ fun AddExpenseScreen(
                     .fillMaxWidth()
                     .weight(1f)
                     .clipToBounds()
-                    .onGloballyPositioned { coords ->
-                        stageBoundsInRoot = coords.boundsInRoot()
-                    }
+                    .onGloballyPositioned { stageCoordinates = it }
                     .onSizeChanged { stageSize = it }
             ) {
                 val maxBlurPx = with(density) { 10.dp.toPx() }
@@ -560,9 +568,10 @@ fun AddExpenseScreen(
                     targetState = transactionType,
                     modifier = Modifier.fillMaxSize(),
                     transitionSpec = {
-                        (fadeIn(LedgerMotion.enterSpec(220)) +
-                            slideInVertically(LedgerMotion.enterSpec(220)) { h -> h / 16 }) togetherWith
-                            fadeOut(LedgerMotion.exitSpec(140))
+                        (fadeIn(LedgerMotion.enterSpec()) +
+                            slideInVertically(LedgerMotion.enterSpec()) { h -> h / 16 }) togetherWith
+                            fadeOut(LedgerMotion.exitSpec()) using
+                            SizeTransform { _, _ -> LedgerMotion.sizeChange }
                     },
                     label = "categoryGridTypeSwitch"
                 ) { targetType ->
@@ -595,13 +604,26 @@ fun AddExpenseScreen(
                         val banner = bannerState
                         if (banner != null) {
                             item(key = "recognize_banner") {
-                                RecognizeStatusBanner(state = banner)
+                                RecognizeStatusBanner(
+                                    state = banner,
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = LedgerMotion.fadeSpec(),
+                                        placementSpec = LedgerMotion.itemPlacement,
+                                        fadeOutSpec = LedgerMotion.fadeSpec()
+                                    )
+                                )
                             }
                         }
 
                         itemsIndexed(targetRows, key = { idx, _ -> "row_${targetType.name}_$idx" }) { _, rowItems ->
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem(
+                                        fadeInSpec = LedgerMotion.fadeSpec(),
+                                        placementSpec = LedgerMotion.itemPlacement,
+                                        fadeOutSpec = LedgerMotion.fadeSpec()
+                                    ),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 rowItems.forEach { cat ->
@@ -612,9 +634,9 @@ fun AddExpenseScreen(
                                         subLabel = activeSubForCat,
                                         type = targetType,
                                         selected = isSelected,
-                                        onIconPositioned = { rect ->
+                                        onIconPositioned = { coordinates ->
                                             if (targetType == transactionType) {
-                                                cellBoundsInRoot[cat] = rect
+                                                cellCoordinates[cat] = coordinates
                                             }
                                         },
                                         onClick = {
@@ -699,15 +721,9 @@ fun AddExpenseScreen(
                         .padding(top = 16.dp, bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // 币种切换 + 已选分类轻胶囊 + 实时大字金额
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -715,9 +731,7 @@ fun AddExpenseScreen(
                                 Surface(
                                     shape = CircleShape,
                                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable { showCurrencyMenu = true }
+                                    onClick = { showCurrencyMenu = true }
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -766,15 +780,14 @@ fun AddExpenseScreen(
                             Surface(
                                 shape = CircleShape,
                                 color = capsuleBg,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        if (focusedPrimary == categoryPrimary) {
-                                            focusedPrimary = null
-                                        } else {
-                                            openFocusCardFor(categoryPrimary)
-                                        }
+                                modifier = Modifier.weight(1f, fill = false),
+                                onClick = {
+                                    if (focusedPrimary == categoryPrimary) {
+                                        focusedPrimary = null
+                                    } else {
+                                        openFocusCardFor(categoryPrimary)
                                     }
+                                }
                             ) {
                                 val catText = if (categorySecondary.isNotBlank()) {
                                     "$categoryPrimary · $categorySecondary"
@@ -804,14 +817,19 @@ fun AddExpenseScreen(
                         )
                         Text(
                             text = expression.ifBlank { "0.00" },
-                            style = MaterialTheme.typography.displaySmall,
+                            style = when (expression.length) {
+                                in 0..6 -> MaterialTheme.typography.displaySmall
+                                in 7..10 -> MaterialTheme.typography.headlineMedium
+                                else -> MaterialTheme.typography.titleLarge
+                            },
                             color = amountColor,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false,
                             textAlign = TextAlign.End,
                             modifier = Modifier
-                                .weight(1f)
-                                .padding(start = 10.dp)
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState(), reverseScrolling = true)
+                                .graphicsLayer { alpha = amountAlpha.value }
                         )
                     }
 
@@ -828,11 +846,11 @@ fun AddExpenseScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            KeypadTextKey("7", Modifier.weight(1f)) { dismissFocusIfOpen(); expression = LedgerCalculator.appendDigit(expression, '7') }
-                            KeypadTextKey("8", Modifier.weight(1f)) { dismissFocusIfOpen(); expression = LedgerCalculator.appendDigit(expression, '8') }
-                            KeypadTextKey("9", Modifier.weight(1f)) { dismissFocusIfOpen(); expression = LedgerCalculator.appendDigit(expression, '9') }
+                            KeypadTextKey("7", Modifier.weight(1f)) { appendNumber('7') }
+                            KeypadTextKey("8", Modifier.weight(1f)) { appendNumber('8') }
+                            KeypadTextKey("9", Modifier.weight(1f)) { appendNumber('9') }
                             KeypadDateKey(label = dateLabel, modifier = Modifier.weight(1f)) {
-                                dismissFocusIfOpen()
+                                focusedPrimary = null
                                 showDatePicker = true
                             }
                         }
@@ -841,11 +859,11 @@ fun AddExpenseScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            KeypadTextKey("4", Modifier.weight(1f)) { dismissFocusIfOpen(); expression = LedgerCalculator.appendDigit(expression, '4') }
-                            KeypadTextKey("5", Modifier.weight(1f)) { dismissFocusIfOpen(); expression = LedgerCalculator.appendDigit(expression, '5') }
-                            KeypadTextKey("6", Modifier.weight(1f)) { dismissFocusIfOpen(); expression = LedgerCalculator.appendDigit(expression, '6') }
+                            KeypadTextKey("4", Modifier.weight(1f)) { appendNumber('4') }
+                            KeypadTextKey("5", Modifier.weight(1f)) { appendNumber('5') }
+                            KeypadTextKey("6", Modifier.weight(1f)) { appendNumber('6') }
                             KeypadTextKey("+", Modifier.weight(1f), tonal = true) {
-                                dismissFocusIfOpen()
+                                focusedPrimary = null
                                 expression = LedgerCalculator.appendOperator(expression, '+')
                             }
                         }
@@ -854,11 +872,11 @@ fun AddExpenseScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            KeypadTextKey("1", Modifier.weight(1f)) { dismissFocusIfOpen(); expression = LedgerCalculator.appendDigit(expression, '1') }
-                            KeypadTextKey("2", Modifier.weight(1f)) { dismissFocusIfOpen(); expression = LedgerCalculator.appendDigit(expression, '2') }
-                            KeypadTextKey("3", Modifier.weight(1f)) { dismissFocusIfOpen(); expression = LedgerCalculator.appendDigit(expression, '3') }
+                            KeypadTextKey("1", Modifier.weight(1f)) { appendNumber('1') }
+                            KeypadTextKey("2", Modifier.weight(1f)) { appendNumber('2') }
+                            KeypadTextKey("3", Modifier.weight(1f)) { appendNumber('3') }
                             KeypadTextKey("−", Modifier.weight(1f), tonal = true) {
-                                dismissFocusIfOpen()
+                                focusedPrimary = null
                                 expression = LedgerCalculator.appendOperator(expression, '-')
                             }
                         }
@@ -867,10 +885,10 @@ fun AddExpenseScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            KeypadTextKey(".", Modifier.weight(1f)) { dismissFocusIfOpen(); expression = LedgerCalculator.appendDot(expression) }
-                            KeypadTextKey("0", Modifier.weight(1f)) { dismissFocusIfOpen(); expression = LedgerCalculator.appendDigit(expression, '0') }
+                            KeypadTextKey(".", Modifier.weight(1f)) { appendNumber('.') }
+                            KeypadTextKey("0", Modifier.weight(1f)) { appendNumber('0') }
                             KeypadBackspaceKey(Modifier.weight(1f)) {
-                                dismissFocusIfOpen()
+                                focusedPrimary = null
                                 expression = LedgerCalculator.backspace(expression)
                             }
                             KeypadSubmitKey(
@@ -878,7 +896,7 @@ fun AddExpenseScreen(
                                 enabled = hasOp || canSubmit,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
-                                    dismissFocusIfOpen()
+                                    focusedPrimary = null
                                     if (hasOp) {
                                         val evaluated = LedgerCalculator.evaluateToMinor(expression)
                                         if (evaluated != null) {
@@ -967,12 +985,16 @@ fun AddExpenseScreen(
 }
 
 @Composable
-private fun RecognizeStatusBanner(state: RecognizeBannerState) {
-    val bg = when (state.tone) {
-        RecognizeBannerTone.LOADING -> MaterialTheme.colorScheme.secondaryContainer
-        RecognizeBannerTone.SUCCESS -> MaterialTheme.colorScheme.primaryContainer
-        RecognizeBannerTone.ERROR -> MaterialTheme.colorScheme.errorContainer
-    }
+private fun RecognizeStatusBanner(state: RecognizeBannerState, modifier: Modifier = Modifier) {
+    val bg by animateColorAsState(
+        targetValue = when (state.tone) {
+            RecognizeBannerTone.LOADING -> MaterialTheme.colorScheme.secondaryContainer
+            RecognizeBannerTone.SUCCESS -> MaterialTheme.colorScheme.primaryContainer
+            RecognizeBannerTone.ERROR -> MaterialTheme.colorScheme.errorContainer
+        },
+        animationSpec = LedgerMotion.fadeSpec(),
+        label = "recognizeBannerColor"
+    )
     val fg = when (state.tone) {
         RecognizeBannerTone.LOADING -> MaterialTheme.colorScheme.onSecondaryContainer
         RecognizeBannerTone.SUCCESS -> MaterialTheme.colorScheme.onPrimaryContainer
@@ -981,7 +1003,7 @@ private fun RecognizeStatusBanner(state: RecognizeBannerState) {
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = bg,
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
@@ -990,24 +1012,31 @@ private fun RecognizeStatusBanner(state: RecognizeBannerState) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            when (state.tone) {
-                RecognizeBannerTone.LOADING -> CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                    color = fg
-                )
-                RecognizeBannerTone.SUCCESS -> Icon(
-                    imageVector = Icons.Rounded.CheckCircleOutline,
-                    contentDescription = null,
-                    tint = fg,
-                    modifier = Modifier.size(18.dp)
-                )
-                RecognizeBannerTone.ERROR -> Icon(
-                    imageVector = Icons.Rounded.ErrorOutline,
-                    contentDescription = null,
-                    tint = fg,
-                    modifier = Modifier.size(18.dp)
-                )
+            AnimatedContent(
+                targetState = state.tone,
+                transitionSpec = { fadeIn(LedgerMotion.fadeSpec()) togetherWith fadeOut(LedgerMotion.fadeSpec()) },
+                contentAlignment = Alignment.Center,
+                label = "recognizeBannerIcon"
+            ) { tone ->
+                when (tone) {
+                    RecognizeBannerTone.LOADING -> CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = fg
+                    )
+                    RecognizeBannerTone.SUCCESS -> Icon(
+                        imageVector = Icons.Rounded.CheckCircleOutline,
+                        contentDescription = null,
+                        tint = fg,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    RecognizeBannerTone.ERROR -> Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = fg,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
             Text(
                 text = state.message,
@@ -1026,7 +1055,7 @@ private fun CategoryGridCell(
     subLabel: String,
     type: TransactionType,
     selected: Boolean,
-    onIconPositioned: (Rect) -> Unit,
+    onIconPositioned: (LayoutCoordinates) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1072,7 +1101,7 @@ private fun CategoryGridCell(
         Box(
             modifier = Modifier
                 .size(50.dp)
-                .onGloballyPositioned { coords -> onIconPositioned(coords.boundsInRoot()) }
+                .onGloballyPositioned(onIconPositioned)
                 .then(
                     if (selected) {
                         Modifier.shadow(
@@ -1219,9 +1248,7 @@ private fun SubcategoryFocusMorphCard(
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(onClick = onSelectPrimaryOnly)
+                    onClick = onSelectPrimaryOnly
                 ) {
                     Text(
                         text = "仅记一级",
@@ -1280,13 +1307,10 @@ private fun StaggeredSubcategoryPill(
     val enterAnim = remember(keyToken, index) { Animatable(0f) }
     LaunchedEffect(keyToken, index) {
         enterAnim.snapTo(0f)
-        delay(28L + index * 24L)
+        delay(index.toLong() * LedgerMotion.STAGGER_STEP_MS)
         enterAnim.animateTo(
             targetValue = 1f,
-            animationSpec = spring(
-                dampingRatio = 0.72f,
-                stiffness = Spring.StiffnessMedium
-            )
+            animationSpec = LedgerMotion.staggerItem
         )
     }
 
@@ -1309,7 +1333,7 @@ private fun StaggeredSubcategoryPill(
                 val s = lerp(0.84f, 1f, v).coerceAtLeast(0.75f)
                 scaleX = s
                 scaleY = s
-                translationY = (1f - v) * 20f
+                translationY = (1f - v) * 8.dp.toPx()
             }
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
@@ -1331,6 +1355,18 @@ private fun StaggeredSubcategoryPill(
 }
 
 @Composable
+private fun rememberKeypadInteractionSource(): MutableInteractionSource {
+    val haptics = rememberLedgerHaptics()
+    val source = remember { MutableInteractionSource() }
+    LaunchedEffect(source, haptics) {
+        source.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Press) haptics.keyTap()
+        }
+    }
+    return source
+}
+
+@Composable
 private fun KeypadTextKey(
     text: String,
     modifier: Modifier = Modifier,
@@ -1343,7 +1379,7 @@ private fun KeypadTextKey(
         modifier = modifier
             .height(52.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = rememberKeypadInteractionSource(), indication = ripple(), onClick = onClick)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(
@@ -1367,7 +1403,7 @@ private fun KeypadDateKey(
         modifier = modifier
             .height(52.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = rememberKeypadInteractionSource(), indication = ripple(), onClick = onClick)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1402,7 +1438,7 @@ private fun KeypadBackspaceKey(
         modifier = modifier
             .height(52.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = rememberKeypadInteractionSource(), indication = ripple(), onClick = onClick)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -1432,7 +1468,7 @@ private fun KeypadSubmitKey(
         animationSpec = LedgerMotion.fadeSpec(),
         label = "submitKeyFg"
     )
-    val interactionSource = remember { MutableInteractionSource() }
+    val interactionSource = rememberKeypadInteractionSource()
     Surface(
         shape = CircleShape,
         color = bg,

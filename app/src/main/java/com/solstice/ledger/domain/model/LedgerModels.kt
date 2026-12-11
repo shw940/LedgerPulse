@@ -349,6 +349,8 @@ object PaymentOptionDefaults {
 data class AiSettings(
     val modelConfig: AiEndpointConfig = AiEndpointConfig(),
     val listenerEnabled: Boolean = true,
+    /** 通知监听白名单（包名）；为空表示尚未选择，此时不处理任何应用通知 */
+    val monitoredPackages: Set<String> = emptySet(),
     /** 可选原生银行短信直收开关（需 RECEIVE_SMS 权限，补齐国产 ROM 折叠短信漏单） */
     val smsDirectListenEnabled: Boolean = false,
     val keepAliveEnabled: Boolean = false,

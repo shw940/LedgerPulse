@@ -2,6 +2,7 @@ package com.solstice.ledger.ui.stats
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
@@ -28,6 +29,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -70,11 +73,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.solstice.ledger.domain.analytics.ExpenseAnalytics
@@ -178,13 +184,10 @@ fun StatsScreen(
         StatsPeriodType.YEAR -> yearOffset
     }
 
-    LaunchedEffect(periodType, activeOffset, transactionType, preferredCurrency) {
+    LaunchedEffect(activeOffset, transactionType, preferredCurrency) {
         selectedBucketIdx = null
         selectedHeatmapDayIdx = null
         selectedDonutIdx = null
-        if (periodType != StatsPeriodType.MONTH && trendMode == TrendChartMode.HEATMAP) {
-            trendMode = TrendChartMode.LINE
-        }
     }
 
     val summary = remember(expenses, transactionType, periodType, activeOffset, preferredCurrency, today) {
@@ -214,29 +217,41 @@ fun StatsScreen(
     val isIncome = transactionType == TransactionType.INCOME
     val incomeColor = LedgerSemanticColors.income()
     val targetAccent = if (isIncome) incomeColor else MaterialTheme.colorScheme.primary
-    val accentColor by animateColorAsState(
+    val accentColorState = animateColorAsState(
         targetValue = targetAccent,
         animationSpec = LedgerMotion.fadeSpec(),
         label = "statsAccent"
     )
+    val accentColorProvider = remember(accentColorState) { { accentColorState.value } }
     val onAccentColor = if (isIncome) {
         if (LedgerSemanticColors.isDarkSurface()) Color(0xFF003824) else Color.White
     } else {
         MaterialTheme.colorScheme.onPrimary
     }
-    val heroAmountColor by animateColorAsState(
+    val heroAmountColorState = animateColorAsState(
         targetValue = if (isIncome) incomeColor else LedgerSemanticColors.expense(),
         animationSpec = LedgerMotion.fadeSpec(),
         label = "heroAmountColor"
     )
+    val heroAmountColorProvider = remember(heroAmountColorState) { { heroAmountColorState.value } }
+    val isEmptyStats = summary.expenseCount == 0
+    LaunchedEffect(isEmptyStats) {
+        if (isEmptyStats) scrollBehavior.state.contentOffset = 0f
+    }
+    val dividerAlphaProvider = remember(scrollBehavior, isEmptyStats) {
+        { if (isEmptyStats) 0f else scrollBehavior.state.overlappedFraction.coerceIn(0f, 1f) }
+    }
 
     // 每个一级分类使用经过主题调和的专属色，使环形图扇区、列表色点、分类图标与进度条视觉呼应
-    val categoryColorMap: Map<String, Color> = summary.categories.associate { cat ->
-        cat.primary to categoryAccentColors(primary = cat.primary, type = transactionType).second
+    val colorScheme = MaterialTheme.colorScheme
+    val categoryColorMap = remember(summary.categories, transactionType, colorScheme) {
+        summary.categories.associate { cat ->
+            cat.primary to categoryAccentColors(cat.primary, transactionType, colorScheme).second
+        }
     }
     val otherSliceColor = MaterialTheme.colorScheme.outline
 
-    val donutSlices = remember(summary.categories, categoryColorMap, otherSliceColor, accentColor, summary.totalMinor) {
+    val donutSlices = remember(summary.categories, categoryColorMap, otherSliceColor, summary.totalMinor) {
         if (summary.categories.isEmpty()) {
             emptyList()
         } else if (summary.categories.size <= 6) {
@@ -246,7 +261,7 @@ fun StatsScreen(
                     amountMinor = cat.amountMinor,
                     percentage = cat.percentage,
                     count = cat.count,
-                    color = categoryColorMap[cat.primary] ?: accentColor,
+                    color = categoryColorMap[cat.primary] ?: otherSliceColor,
                     categoryStat = cat,
                     expenses = cat.expenses
                 )
@@ -258,7 +273,7 @@ fun StatsScreen(
                     amountMinor = cat.amountMinor,
                     percentage = cat.percentage,
                     count = cat.count,
-                    color = categoryColorMap[cat.primary] ?: accentColor,
+                    color = categoryColorMap[cat.primary] ?: otherSliceColor,
                     categoryStat = cat,
                     expenses = cat.expenses
                 )
@@ -338,14 +353,14 @@ fun StatsScreen(
                 title = { Text("统计") },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer
+                    scrolledContainerColor = MaterialTheme.colorScheme.surface
                 ),
                 scrollBehavior = scrollBehavior,
                 actions = {
                     AnimatedVisibility(
                         visible = !summary.isCurrentPeriod,
-                        enter = fadeIn(LedgerMotion.fadeSpec()) + expandHorizontally(LedgerMotion.enterSpec(200)),
-                        exit = fadeOut(LedgerMotion.fadeSpec()) + shrinkHorizontally(LedgerMotion.exitSpec(150))
+                        enter = fadeIn(LedgerMotion.fadeSpec()) + expandHorizontally(LedgerMotion.enterSpec()),
+                        exit = fadeOut(LedgerMotion.fadeSpec()) + shrinkHorizontally(LedgerMotion.exitSpec())
                     ) {
                         TextButton(
                             onClick = onReturnCurrent,
@@ -468,11 +483,18 @@ fun StatsScreen(
                 activeOffset = activeOffset,
                 today = today,
                 canGoNext = activeOffset < 0,
+                dividerAlphaProvider = dividerAlphaProvider,
                 onPrev = onPrevPeriod,
                 onNext = onNextPeriod,
                 onPeriodTypeChange = { target ->
                     if (periodType != target) {
                         periodType = target
+                        selectedBucketIdx = null
+                        selectedHeatmapDayIdx = null
+                        selectedDonutIdx = null
+                        if (target != StatsPeriodType.MONTH && trendMode == TrendChartMode.HEATMAP) {
+                            trendMode = TrendChartMode.LINE
+                        }
                         when (target) {
                             StatsPeriodType.WEEK -> {
                                 weekOffset = ExpenseAnalytics.defaultWeekOffsetForMonth(sharedMonth, today)
@@ -501,7 +523,7 @@ fun StatsScreen(
                 targetState = contentSnapshot,
                 contentKey = { Triple(it.summary.expenseCount == 0, it.periodType, it.transactionType) },
                 transitionSpec = {
-                    fadeIn(LedgerMotion.enterSpec(220)) togetherWith fadeOut(LedgerMotion.exitSpec(140))
+                    fadeIn(LedgerMotion.enterSpec()) togetherWith fadeOut(LedgerMotion.exitSpec())
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -533,7 +555,7 @@ fun StatsScreen(
                                 summary = frameSummary,
                                 periodType = frame.periodType,
                                 transactionType = frame.transactionType,
-                                amountColor = heroAmountColor,
+                                amountColorProvider = heroAmountColorProvider,
                                 onMaxExpenseClick = { id -> onExpenseClick(id) }
                             )
                         }
@@ -548,7 +570,7 @@ fun StatsScreen(
                                 trendMode = trendMode,
                                 selectedBucketIdx = selectedBucketIdx,
                                 selectedHeatmapDayIdx = selectedHeatmapDayIdx,
-                                accentColor = accentColor,
+                                accentColorProvider = accentColorProvider,
                                 onAccentColor = onAccentColor,
                                 onTrendModeChange = { trendMode = it },
                                 onSelectBucket = { idx -> selectedBucketIdx = idx },
@@ -720,7 +742,13 @@ fun StatsScreen(
                                         Surface(
                                             shape = topShape,
                                             color = MaterialTheme.colorScheme.surfaceContainer,
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .animateItem(
+                                                    fadeInSpec = LedgerMotion.fadeSpec(),
+                                                    placementSpec = LedgerMotion.itemPlacement,
+                                                    fadeOutSpec = LedgerMotion.fadeSpec()
+                                                )
                                         ) {
                                             Column(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -739,7 +767,7 @@ fun StatsScreen(
                                                         totalCategoryCount = frameSummary.categories.size,
                                                         currency = frameSummary.currency,
                                                         typeLabel = "总${frame.transactionType.label}",
-                                                        amountColor = heroAmountColor,
+                                                        amountColorProvider = heroAmountColorProvider,
                                                         onSliceTap = { idx ->
                                                             if (selectedDonutIdx == idx) {
                                                                 val slice = frameDonutSlices.getOrNull(idx)
@@ -805,7 +833,7 @@ fun StatsScreen(
                                     val sliceColor = if (sliceIdx in frameDonutSlices.indices) {
                                         frameDonutSlices[sliceIdx].color
                                     } else {
-                                        frameCategoryColors[stat.primary] ?: accentColor
+                                        frameCategoryColors[stat.primary] ?: otherSliceColor
                                     }
                                     val isHighlighted = selectedDonutIdx != null && selectedDonutIdx == sliceIdx
                                     val itemShape: Shape = when {
@@ -881,7 +909,7 @@ fun StatsScreen(
                                                 stat = stat,
                                                 currency = frameSummary.currency,
                                                 transactionType = frame.transactionType,
-                                                progressColor = accentColor,
+                                                progressColorProvider = accentColorProvider,
                                                 onClick = {
                                                     drillDown = StatsDrillDown.Merchant(
                                                         stat = stat,
@@ -990,13 +1018,28 @@ private fun StatsPeriodControlBar(
     activeOffset: Int,
     today: LocalDate,
     canGoNext: Boolean,
+    dividerAlphaProvider: () -> Float,
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onPeriodTypeChange: (StatsPeriodType) -> Unit
 ) {
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .drawBehind {
+                val alpha = dividerAlphaProvider()
+                if (alpha > 0.005f) {
+                    val strokeWidth = 0.5.dp.toPx()
+                    val y = size.height - strokeWidth / 2f
+                    drawLine(
+                        color = dividerColor.copy(alpha = alpha),
+                        start = Offset(0f, y),
+                        end = Offset(size.width, y),
+                        strokeWidth = strokeWidth
+                    )
+                }
+            }
             .padding(start = 4.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -1014,15 +1057,17 @@ private fun StatsPeriodControlBar(
             }
             DirectionalSlideContent(
                 target = PeriodNavKey(periodType = periodType, offset = activeOffset),
-                modifier = Modifier.weight(1f, fill = false)
+                modifier = Modifier.weight(1f)
             ) { key ->
                 Text(
                     text = ExpenseAnalytics.periodLabel(key.periodType, key.offset, today = today),
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Start,
                     maxLines = 1,
                     softWrap = false,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
             IconButton(
@@ -1041,7 +1086,7 @@ private fun StatsPeriodControlBar(
 
         Spacer(Modifier.width(4.dp))
 
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.width(132.dp)) {
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.wrapContentWidth()) {
             StatsPeriodType.entries.forEachIndexed { idx, type ->
                 SegmentedButton(
                     selected = periodType == type,
@@ -1050,6 +1095,7 @@ private fun StatsPeriodControlBar(
                         index = idx,
                         count = StatsPeriodType.entries.size
                     ),
+                    modifier = Modifier.widthIn(min = 48.dp),
                     icon = {}
                 ) {
                     Text(
@@ -1100,11 +1146,25 @@ private fun StatsEmptyState(transactionType: TransactionType) {
 }
 
 @Composable
+private fun HeroTotalAmountText(
+    amountMinor: Long,
+    currency: String,
+    colorProvider: () -> Color
+) {
+    AnimatedMoneyText(
+        amountMinor = amountMinor,
+        currency = currency,
+        style = MaterialTheme.typography.displaySmall,
+        color = colorProvider()
+    )
+}
+
+@Composable
 private fun StatsHeroSummaryCard(
     summary: com.solstice.ledger.domain.analytics.PeriodStatsSummary,
     periodType: StatsPeriodType,
     transactionType: TransactionType,
-    amountColor: Color,
+    amountColorProvider: () -> Color,
     onMaxExpenseClick: (Long) -> Unit
 ) {
     val prevLabel = when (periodType) {
@@ -1143,16 +1203,15 @@ private fun StatsHeroSummaryCard(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                AnimatedMoneyText(
+                HeroTotalAmountText(
                     amountMinor = summary.totalMinor,
                     currency = summary.currency,
-                    style = MaterialTheme.typography.displaySmall,
-                    color = amountColor
+                    colorProvider = amountColorProvider
                 )
                 AnimatedVisibility(
                     visible = deltaText != null,
-                    enter = fadeIn(LedgerMotion.fadeSpec()) + expandVertically(LedgerMotion.enterSpec(200)),
-                    exit = fadeOut(LedgerMotion.fadeSpec()) + shrinkVertically(LedgerMotion.exitSpec(150))
+                    enter = fadeIn(LedgerMotion.fadeSpec()) + expandVertically(LedgerMotion.enterSpec()),
+                    exit = fadeOut(LedgerMotion.fadeSpec()) + shrinkVertically(LedgerMotion.exitSpec())
                 ) {
                     if (deltaText != null) {
                         Text(
@@ -1268,13 +1327,23 @@ private fun StatsTrendSection(
     trendMode: TrendChartMode,
     selectedBucketIdx: Int?,
     selectedHeatmapDayIdx: Int?,
-    accentColor: Color,
+    accentColorProvider: () -> Color,
     onAccentColor: Color,
     onTrendModeChange: (TrendChartMode) -> Unit,
     onSelectBucket: (Int) -> Unit,
     onDrillDownBucket: (Int) -> Unit,
     onSelectHeatmapDay: (Int) -> Unit
 ) {
+    val effectiveMode = if (periodType != StatsPeriodType.MONTH && trendMode == TrendChartMode.HEATMAP) {
+        TrendChartMode.LINE
+    } else {
+        trendMode
+    }
+    val targetIconAccent = if (transactionType == TransactionType.INCOME) {
+        LedgerSemanticColors.income()
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
     val availableModes = remember(periodType) {
         if (periodType == StatsPeriodType.MONTH) {
             listOf(TrendChartMode.LINE, TrendChartMode.BAR, TrendChartMode.HEATMAP)
@@ -1297,7 +1366,7 @@ private fun StatsTrendSection(
         ) {
             Text(
                 text = when {
-                    trendMode == TrendChartMode.HEATMAP -> "本月${transactionType.label}热力"
+                    effectiveMode == TrendChartMode.HEATMAP -> "本月${transactionType.label}热力"
                     periodType == StatsPeriodType.WEEK -> "每日${transactionType.label}趋势"
                     periodType == StatsPeriodType.MONTH -> "本月${transactionType.label}趋势"
                     else -> "月度${transactionType.label}趋势"
@@ -1312,7 +1381,7 @@ private fun StatsTrendSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 availableModes.forEach { mode ->
-                    val isSelected = trendMode == mode
+                    val isSelected = effectiveMode == mode
                     val modeIcon = when (mode) {
                         TrendChartMode.LINE -> Icons.AutoMirrored.Rounded.ShowChart
                         TrendChartMode.BAR -> Icons.Rounded.BarChart
@@ -1328,7 +1397,7 @@ private fun StatsTrendSection(
                         label = "trendModeBg"
                     )
                     val iconTint by animateColorAsState(
-                        targetValue = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        targetValue = if (isSelected) targetIconAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                         animationSpec = LedgerMotion.fadeSpec(),
                         label = "trendModeTint"
                     )
@@ -1358,9 +1427,11 @@ private fun StatsTrendSection(
             modifier = Modifier.fillMaxWidth()
         ) {
             AnimatedContent(
-                targetState = trendMode,
+                targetState = effectiveMode,
                 transitionSpec = {
-                    fadeIn(LedgerMotion.enterSpec(200)) togetherWith fadeOut(LedgerMotion.exitSpec(120))
+                    fadeIn(LedgerMotion.enterSpec()) togetherWith
+                        fadeOut(LedgerMotion.exitSpec()) using
+                        SizeTransform { _, _ -> LedgerMotion.sizeChange }
                 },
                 label = "trendModeCrossfade"
             ) { mode ->
@@ -1381,7 +1452,7 @@ private fun StatsTrendSection(
                                     "当日无${transactionType.label}"
                                 }
                             } ?: "0${transactionType.label} ${summary.zeroSpendDays} 天",
-                            accentColor = accentColor,
+                            accentColorProvider = accentColorProvider,
                             canDrillDown = chosenDay != null && chosenDay.expenses.isNotEmpty(),
                             onDrillDown = {
                                 if (selectedHeatmapDayIdx != null) {
@@ -1394,7 +1465,7 @@ private fun StatsTrendSection(
                             days = summary.heatmapDays,
                             startOffset = summary.heatmapStartOffset,
                             selectedIdx = selectedHeatmapDayIdx,
-                            accentColor = accentColor,
+                            accentColorProvider = accentColorProvider,
                             onAccentColor = onAccentColor,
                             onSelectDay = onSelectHeatmapDay
                         )
@@ -1421,7 +1492,7 @@ private fun StatsTrendSection(
                         ChartCalloutBanner(
                             title = calloutTitle,
                             valueText = calloutValue,
-                            accentColor = accentColor,
+                            accentColorProvider = accentColorProvider,
                             canDrillDown = activeBucket != null && activeBucket.expenses.isNotEmpty(),
                             onDrillDown = {
                                 if (selectedBucketIdx != null) {
@@ -1435,7 +1506,7 @@ private fun StatsTrendSection(
                                 buckets = summary.trendBuckets,
                                 selectedIdx = selectedBucketIdx,
                                 averageMinor = summary.trendAverageMinor,
-                                lineColor = accentColor,
+                                lineColorProvider = accentColorProvider,
                                 onSelectIndex = onSelectBucket,
                                 onDrillDownIndex = onDrillDownBucket
                             )
@@ -1444,7 +1515,7 @@ private fun StatsTrendSection(
                                 buckets = summary.trendBuckets,
                                 selectedIdx = selectedBucketIdx,
                                 averageMinor = summary.trendAverageMinor,
-                                barColor = accentColor,
+                                barColorProvider = accentColorProvider,
                                 onSelectIndex = onSelectBucket,
                                 onDrillDownIndex = onDrillDownBucket
                             )

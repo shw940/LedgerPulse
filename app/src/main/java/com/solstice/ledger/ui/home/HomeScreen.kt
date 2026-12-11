@@ -2,9 +2,8 @@ package com.solstice.ledger.ui.home
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -67,17 +66,22 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -108,10 +112,12 @@ import com.solstice.ledger.ui.components.CategoryIconBadge
 import com.solstice.ledger.ui.components.DirectionalSlideContent
 import com.solstice.ledger.ui.components.LedgerPeriodState
 import com.solstice.ledger.ui.components.MultiEvidenceBadge
+import com.solstice.ledger.ui.components.hideSheetThen
+import com.solstice.ledger.ui.components.rememberLedgerHaptics
 import com.solstice.ledger.ui.theme.LedgerMotion
 import com.solstice.ledger.ui.theme.LedgerSemanticColors
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -193,6 +199,7 @@ private fun dayHeaderText(date: LocalDate, today: LocalDate): String {
 }
 
 private const val INBOX_COLLAPSED_COUNT = 3
+private const val DELETE_THRESHOLD_FRACTION = 0.35f
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -201,19 +208,22 @@ fun HomeScreen(
     pendingEvidences: List<TransactionEvidence>,
     failedItems: List<FailedNotificationItem>,
     hasListenerPermission: Boolean,
+    hasMonitoredApps: Boolean = true,
     monthlyBudgetMinor: Long = 0L,
     onExpenseClick: (Long) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenListenerPermission: () -> Unit,
-    onMergePending: suspend (evidenceId: Long, targetExpenseId: Long) -> Unit,
-    onCreateNewFromPending: suspend (evidenceId: Long) -> Unit,
+    onOpenMonitoredApps: () -> Unit = {},
+    onMergePending: suspend (evidenceId: Long, targetExpenseId: Long) -> Expense?,
+    onCreateNewFromPending: suspend (evidenceId: Long) -> Long?,
     onIgnorePending: suspend (evidenceId: Long) -> Unit,
     onRetryFailed: suspend (failedId: Long) -> PipelineOutcome,
     onDeleteFailed: suspend (failedId: Long) -> Unit,
     onAddExpense: () -> Unit = {},
     onUpdateMonthlyBudget: (Long) -> Unit = {},
     onDeleteExpense: suspend (expenseId: Long) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLoading: Boolean = false
 ) {
     var selectedMonth by LedgerPeriodState.selectedMonth
     val currentMonth = YearMonth.now()
@@ -227,7 +237,6 @@ fun HomeScreen(
 
     // 左滑删除后先在 UI 中乐观隐藏，Snackbar 结束（未撤销）后才真正删除
     var pendingDeleteIds by remember { mutableStateOf(emptySet<Long>()) }
-    // 手动记一笔回流：新账单高亮闪一次，必要时滚入视口
     var highlightId by remember { mutableStateOf<Long?>(null) }
     var scrollToId by remember { mutableStateOf<Long?>(null) }
 
@@ -355,17 +364,41 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(scrollToId, dayEntries) {
+    LaunchedEffect(scrollToId, dayEntries, leadingItemCount) {
         val id = scrollToId ?: return@LaunchedEffect
         val idx = dayEntries.indexOfFirst { it is DayEntry.Row && it.expense.id == id }
         if (idx < 0) return@LaunchedEffect
         val key = "exp_$id"
         val visible = listState.layoutInfo.visibleItemsInfo.any { it.key == key }
         if (!visible) {
-            // 连同日分组头一起滚入视口
-            listState.animateScrollToItem((leadingItemCount + idx - 1).coerceAtLeast(0))
+            listState.animateScrollToItem(leadingItemCount + idx)
         }
         scrollToId = null
+    }
+
+    fun highlightExpense(id: Long, occurredAt: Long) {
+        val month = YearMonth.from(LedgerTimeFormatters.toLocalDate(occurredAt))
+        if (month == LedgerPeriodState.selectedMonth.value && id !in pendingDeleteIds) {
+            highlightId = id
+            scrollToId = id
+        }
+    }
+
+    fun mergePending(evidenceId: Long, targetId: Long, successMessage: String) {
+        scope.launch {
+            busyKey = "pending_$evidenceId"
+            try {
+                val merged = onMergePending(evidenceId, targetId)
+                if (merged != null) {
+                    highlightExpense(targetId, merged.occurredAt)
+                    snackbarHostState.showSnackbar(successMessage)
+                }
+            } catch (e: Exception) {
+                snackbarHostState.showSnackbar("合并失败：${e.message ?: "请检查模型配置"}")
+            } finally {
+                busyKey = null
+            }
+        }
     }
 
     fun requestDelete(expense: Expense) {
@@ -384,6 +417,7 @@ fun HomeScreen(
             } finally {
                 if (result == SnackbarResult.ActionPerformed) {
                     pendingDeleteIds = pendingDeleteIds - expense.id
+                    highlightExpense(expense.id, expense.occurredAt)
                 } else {
                     // 即使页面已离开（协程被取消）也要完成删除
                     withContext(NonCancellable) {
@@ -464,14 +498,24 @@ fun HomeScreen(
                         }
                     }
 
-                    if (!hasListenerPermission) {
+                    val showAlert = !hasListenerPermission || !hasMonitoredApps
+                    var lastAlertWasPermission by remember { mutableStateOf(!hasListenerPermission) }
+                    SideEffect {
+                        if (showAlert) lastAlertWasPermission = !hasListenerPermission
+                    }
+                    AnimatedVisibility(
+                        visible = showAlert,
+                        enter = fadeIn(LedgerMotion.fadeSpec()) + expandHorizontally(LedgerMotion.enterSpec()),
+                        exit = fadeOut(LedgerMotion.fadeSpec()) + shrinkHorizontally(LedgerMotion.exitSpec())
+                    ) {
+                        val isPermissionAlert = if (showAlert) !hasListenerPermission else lastAlertWasPermission
                         Surface(
+                            onClick = if (isPermissionAlert) onOpenListenerPermission else onOpenMonitoredApps,
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.errorContainer,
                             modifier = Modifier
                                 .padding(end = 4.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onOpenListenerPermission)
+                                .minimumInteractiveComponentSize()
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -479,13 +523,13 @@ fun HomeScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.WarningAmber,
-                                    contentDescription = "缺少通知使用权",
+                                    contentDescription = if (isPermissionAlert) "缺少通知使用权" else "未选择监听应用",
                                     tint = MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
-                                    text = "未授权监听",
+                                    text = if (isPermissionAlert) "未授权监听" else "未选监听应用",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onErrorContainer
                                 )
@@ -536,6 +580,7 @@ fun HomeScreen(
                     month = selectedMonth,
                     expenses = visibleExpenses,
                     budgetMinor = monthlyBudgetMinor,
+                    isLoading = isLoading,
                     onEditBudget = { showBudgetDialog = true }
                 )
             }
@@ -599,17 +644,7 @@ fun HomeScreen(
                             onMergeClick = {
                                 when {
                                     candidates.size == 1 -> {
-                                        scope.launch {
-                                            busyKey = entry.itemKey
-                                            try {
-                                                onMergePending(ev.id, candidates.first().id)
-                                                snackbarHostState.showSnackbar("已合并到账单")
-                                            } catch (e: Exception) {
-                                                snackbarHostState.showSnackbar("合并失败：${e.message ?: "请检查模型配置"}")
-                                            } finally {
-                                                busyKey = null
-                                            }
-                                        }
+                                        mergePending(ev.id, candidates.first().id, "已合并到账单")
                                     }
                                     candidates.size > 1 -> {
                                         pickCandidateForEvidence = ev
@@ -620,8 +655,11 @@ fun HomeScreen(
                                 scope.launch {
                                     busyKey = entry.itemKey
                                     try {
-                                        onCreateNewFromPending(ev.id)
-                                        snackbarHostState.showSnackbar("已转为正式账单")
+                                        val newId = onCreateNewFromPending(ev.id)
+                                        if (newId != null) {
+                                            highlightExpense(newId, ev.occurredAt)
+                                            snackbarHostState.showSnackbar("已转为正式账单")
+                                        }
                                     } finally {
                                         busyKey = null
                                     }
@@ -663,7 +701,7 @@ fun HomeScreen(
             }
 
             // 3. 按日分组流水：分组头 + 逐行 ListItem（同日行拼接为一个圆角分组容器）
-            if (dayEntries.isEmpty() && inboxItems.isEmpty()) {
+            if (!isLoading && dayEntries.isEmpty() && inboxItems.isEmpty()) {
                 item(key = "empty") {
                     HomeEmptyState(
                         text = if (selectedMonth == currentMonth) "本月还没有记录" else "${selectedMonth.monthValue}月没有记录",
@@ -747,7 +785,22 @@ fun HomeScreen(
     val targetEv = pickCandidateForEvidence
     if (targetEv != null) {
         val candidates = targetEv.candidateExpenseIds.mapNotNull { expenseById[it] }
-        ModalBottomSheet(onDismissRequest = { pickCandidateForEvidence = null }) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var pendingTarget by remember { mutableStateOf<Expense?>(null) }
+
+        fun dismissCandidatePicker() {
+            val candidate = pendingTarget
+            pendingTarget = null
+            pickCandidateForEvidence = null
+            if (candidate != null) {
+                mergePending(targetEv.id, candidate.id, "已合并到「${expenseRowTitle(candidate)}」")
+            }
+        }
+
+        ModalBottomSheet(
+            sheetState = sheetState,
+            onDismissRequest = ::dismissCandidatePicker
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -775,18 +828,8 @@ fun HomeScreen(
                         },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable {
-                            pickCandidateForEvidence = null
-                            scope.launch {
-                                busyKey = "pending_${targetEv.id}"
-                                try {
-                                    onMergePending(targetEv.id, cand.id)
-                                    snackbarHostState.showSnackbar("已合并到「${expenseRowTitle(cand)}」")
-                                } catch (e: Exception) {
-                                    snackbarHostState.showSnackbar("合并失败：${e.message ?: "请检查模型配置"}")
-                                } finally {
-                                    busyKey = null
-                                }
-                            }
+                            pendingTarget = cand
+                            scope.hideSheetThen(sheetState, ::dismissCandidatePicker)
                         }
                     )
                     HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
@@ -806,6 +849,7 @@ private fun MonthSummaryCard(
     month: YearMonth,
     expenses: List<Expense>,
     budgetMinor: Long,
+    isLoading: Boolean,
     onEditBudget: () -> Unit
 ) {
     Surface(
@@ -819,6 +863,7 @@ private fun MonthSummaryCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .animateContentSize(LedgerMotion.sizeChange)
                     .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp)
             ) {
                 Text(
@@ -827,33 +872,56 @@ private fun MonthSummaryCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(4.dp))
-                AnimatedMoneyText(
-                    amountMinor = summary.expenseMinor,
-                    currency = summary.currency,
-                    style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(Modifier.height(8.dp))
-                IncomeBalanceLine(summary)
+                if (isLoading) {
+                    Text("", style = MaterialTheme.typography.displaySmall)
+                    Spacer(Modifier.height(8.dp))
+                    Text("", style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    AnimatedMoneyText(
+                        amountMinor = summary.expenseMinor,
+                        currency = summary.currency,
+                        style = MaterialTheme.typography.displaySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    IncomeBalanceLine(summary)
 
-                if (budgetMinor > 0L) {
-                    if (summary.currency == "CNY") {
+                    val ratio = if (budgetMinor > 0L && summary.currency == "CNY") {
+                        (summary.expenseMinor.toFloat() / budgetMinor).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    val budgetProgress = remember { Animatable(ratio) }
+                    var previousBudget by remember { mutableLongStateOf(budgetMinor) }
+                    LaunchedEffect(month, budgetMinor, ratio) {
+                        val budgetJustSet = previousBudget <= 0L && budgetMinor > 0L
+                        previousBudget = budgetMinor
+                        if (m != month || budgetMinor <= 0L) {
+                            budgetProgress.snapTo(ratio)
+                        } else {
+                            if (budgetJustSet) budgetProgress.snapTo(0f)
+                            budgetProgress.animateTo(ratio, LedgerMotion.enterSpec(LedgerMotion.LONG))
+                        }
+                    }
+
+                    if (budgetMinor <= 0L) {
+                        TextButton(
+                            onClick = onEditBudget,
+                            modifier = Modifier.offset(x = (-12).dp)
+                        ) {
+                            Text("设置月预算")
+                        }
+                    } else if (summary.currency == "CNY") {
                         Spacer(Modifier.height(8.dp))
                         BudgetProgressBlock(
                             month = m,
                             spentMinor = summary.expenseMinor,
                             budgetMinor = budgetMinor,
+                            progress = { budgetProgress.value },
                             onClick = onEditBudget
                         )
                     } else {
                         Spacer(Modifier.height(8.dp))
-                    }
-                } else {
-                    TextButton(
-                        onClick = onEditBudget,
-                        modifier = Modifier.offset(x = (-12).dp)
-                    ) {
-                        Text("设置月预算")
                     }
                 }
             }
@@ -896,16 +964,11 @@ private fun BudgetProgressBlock(
     month: YearMonth,
     spentMinor: Long,
     budgetMinor: Long,
+    progress: () -> Float,
     onClick: () -> Unit
 ) {
     val remaining = budgetMinor - spentMinor
     val overBudget = remaining < 0L
-    val ratio = (spentMinor.toFloat() / budgetMinor.toFloat()).coerceIn(0f, 1f)
-    val animatedRatio by animateFloatAsState(
-        targetValue = ratio,
-        animationSpec = LedgerMotion.enterSpec(LedgerMotion.LONG),
-        label = "budgetProgress"
-    )
     val accent by animateColorAsState(
         targetValue = if (overBudget) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
         animationSpec = LedgerMotion.fadeSpec(),
@@ -953,7 +1016,7 @@ private fun BudgetProgressBlock(
         }
         Spacer(Modifier.height(8.dp))
         LinearProgressIndicator(
-            progress = { animatedRatio },
+            progress = progress,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(6.dp)
@@ -1003,7 +1066,7 @@ private fun DayGroupHeader(
 
 /**
  * 可左滑删除的账单行：背景 errorContainer + 删除图标（随滑动进度轻微放大），
- * 新记录的账单背景从 primaryContainer 淡出一次（800ms）。
+ * 账单操作后的高亮从 primaryContainer 淡出一次。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1018,11 +1081,12 @@ private fun SwipeableExpenseRow(
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
+    val haptics = rememberLedgerHaptics()
     val latestOnDelete by rememberUpdatedState(onDelete)
     val latestOnHighlightShown by rememberUpdatedState(onHighlightShown)
 
     // 不用 rememberSaveable：撤销后同 key 行重新出现时必须回到未滑动状态
-    val dismissState = remember(expense.id) {
+    val dismissState = remember(expense.id, density) {
         SwipeToDismissBoxState(
             initialValue = SwipeToDismissBoxValue.Settled,
             density = density,
@@ -1034,7 +1098,7 @@ private fun SwipeableExpenseRow(
                     false
                 }
             },
-            positionalThreshold = { total -> total * 0.35f }
+            positionalThreshold = { total -> total * DELETE_THRESHOLD_FRACTION }
         )
     }
     var rowWidthPx by remember { mutableIntStateOf(0) }
@@ -1045,13 +1109,19 @@ private fun SwipeableExpenseRow(
     LaunchedEffect(highlighted) {
         if (highlighted) {
             flash.snapTo(1f)
-            delay(300)
-            flash.animateTo(0f, tween(800, easing = LedgerMotion.Standard))
+            flash.animateTo(0f, LedgerMotion.highlightFadeSpec())
             latestOnHighlightShown()
         }
     }
 
-    fun currentOffset(): Float = runCatching { dismissState.requireOffset() }.getOrDefault(0f)
+    fun currentOffset(): Float =
+        if (dismissState.dismissDirection == SwipeToDismissBoxValue.Settled) 0f else dismissState.requireOffset()
+
+    LaunchedEffect(dismissState, haptics) {
+        snapshotFlow { rowWidthPx > 0 && currentOffset() <= -(rowWidthPx * DELETE_THRESHOLD_FRACTION) }
+            .distinctUntilChanged()
+            .collect { crossed -> if (crossed) haptics.threshold() }
+    }
 
     SwipeToDismissBox(
         state = dismissState,
@@ -1075,7 +1145,7 @@ private fun SwipeableExpenseRow(
                     tint = MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.graphicsLayer {
                         val fraction = if (rowWidthPx > 0) {
-                            (abs(currentOffset()) / (rowWidthPx * 0.35f)).coerceIn(0f, 1f)
+                            (abs(currentOffset()) / (rowWidthPx * DELETE_THRESHOLD_FRACTION)).coerceIn(0f, 1f)
                         } else {
                             0f
                         }

@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,22 +48,33 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.solstice.ledger.domain.analytics.ExpenseSearchEngine
 import com.solstice.ledger.domain.analytics.ExpenseSearchFilter
+import com.solstice.ledger.domain.analytics.ExpenseSearchResult
 import com.solstice.ledger.domain.analytics.ExpenseSortOrder
 import com.solstice.ledger.domain.model.CategoryTaxonomy
 import com.solstice.ledger.domain.model.Expense
@@ -69,10 +82,14 @@ import com.solstice.ledger.domain.model.MoneyFormatters
 import com.solstice.ledger.domain.model.TransactionType
 import com.solstice.ledger.ui.components.CategoryIconBadge
 import com.solstice.ledger.ui.components.MultiEvidenceBadge
+import com.solstice.ledger.ui.components.hideSheetThen
 import com.solstice.ledger.ui.home.expenseRowSubtitle
 import com.solstice.ledger.ui.home.expenseRowTitle
 import com.solstice.ledger.ui.theme.LedgerMotion
 import com.solstice.ledger.ui.theme.LedgerSemanticColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 private enum class FilterPickerType { CATEGORY, PLATFORM, PAYMENT_METHOD, SORT }
 
@@ -86,10 +103,33 @@ fun SearchScreen(
 ) {
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var activePicker by remember { mutableStateOf<FilterPickerType?>(null) }
+    val focusRequester = remember { FocusRequester() }
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
-    val result = remember(expenses, filter) {
-        ExpenseSearchEngine.search(expenses, filter)
+    if (!initialFilter.hasActiveFilters) {
+        LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    }
+
+    val availablePlatforms = remember(expenses) {
+        expenses.map { it.purchasePlatform.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+    }
+    val availablePaymentMethods = remember(expenses) {
+        expenses.map { it.paymentMethodDisplay().trim() }.filter { it.isNotBlank() }.distinct().sorted()
+    }
+
+    val query = filter.query.trim()
+    var debouncedQuery by remember(initialFilter) { mutableStateOf(initialFilter.query.trim()) }
+    LaunchedEffect(query) {
+        if (query != debouncedQuery) {
+            delay(100L)
+            debouncedQuery = query
+        }
+    }
+    val searchFilter = filter.copy(query = debouncedQuery)
+    val result by produceState<ExpenseSearchResult?>(null, expenses, searchFilter) {
+        value = withContext(Dispatchers.Default) {
+            ExpenseSearchEngine.search(expenses, searchFilter)
+        }
     }
 
     Scaffold(
@@ -128,6 +168,7 @@ fun SearchScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
         ) {
             // MD3 无边框胶囊搜索条（Google 官方 SearchBar 样式）
             Surface(
@@ -176,7 +217,7 @@ fun SearchScreen(
                                 inner()
                             }
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).focusRequester(focusRequester)
                     )
                     if (filter.query.isNotEmpty()) {
                         IconButton(onClick = { filter = filter.copy(query = "") }) {
@@ -225,7 +266,7 @@ fun SearchScreen(
                     onClick = { activePicker = FilterPickerType.CATEGORY }
                 )
 
-                if (result.availablePlatforms.isNotEmpty()) {
+                if (availablePlatforms.isNotEmpty()) {
                     SearchFilterChip(
                         selected = filter.purchasePlatform != null,
                         label = filter.purchasePlatform ?: "购买平台",
@@ -233,7 +274,7 @@ fun SearchScreen(
                     )
                 }
 
-                if (result.availablePaymentMethods.isNotEmpty()) {
+                if (availablePaymentMethods.isNotEmpty()) {
                     SearchFilterChip(
                         selected = filter.paymentMethod != null,
                         label = filter.paymentMethod ?: "支付方式",
@@ -249,10 +290,24 @@ fun SearchScreen(
             }
 
             // 结果汇总条
-            val totalText = remember(result.totalByCurrency) {
-                result.totalByCurrency.entries
-                    .sortedBy { if (it.key == "CNY") 0 else 1 }
-                    .joinToString(" · ") { (cur, sum) -> MoneyFormatters.formatAmount(sum, cur) }
+            val currentResult = result ?: return@Column
+            val expenseTotals = currentResult.expenseTotalByCurrency
+            val incomeTotals = currentResult.incomeTotalByCurrency
+            val incomeColor = LedgerSemanticColors.income()
+            val totalText = remember(expenseTotals, incomeTotals, incomeColor) {
+                buildAnnotatedString {
+                    if (expenseTotals.isNotEmpty()) {
+                        append("支出 ")
+                        append(formatSearchTotals(expenseTotals, TransactionType.EXPENSE))
+                    }
+                    if (incomeTotals.isNotEmpty()) {
+                        if (expenseTotals.isNotEmpty()) append(" · ")
+                        withStyle(SpanStyle(color = incomeColor)) {
+                            append("收入 ")
+                            append(formatSearchTotals(incomeTotals, TransactionType.INCOME))
+                        }
+                    }
+                }
             }
             Row(
                 modifier = Modifier
@@ -262,20 +317,23 @@ fun SearchScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "共 ${result.expenses.size} 笔",
+                    text = "共 ${currentResult.expenses.size} 笔",
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(end = 8.dp)
                 )
                 if (totalText.isNotBlank()) {
                     Text(
                         text = totalText,
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
             }
 
-            if (result.expenses.isEmpty()) {
+            if (currentResult.expenses.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -304,13 +362,13 @@ fun SearchScreen(
                 }
             } else {
                 // 连续分组表面容器 + 原生 MD3 ListItem（保持 LazyColumn 虚拟化性能）
-                val lastIdx = result.expenses.lastIndex
+                val lastIdx = currentResult.expenses.lastIndex
                 val sectionColor = MaterialTheme.colorScheme.surfaceContainer
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().imePadding(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp)
                 ) {
-                    itemsIndexed(result.expenses, key = { _, item -> item.id }) { idx, expense ->
+                    itemsIndexed(currentResult.expenses, key = { _, item -> item.id }) { idx, expense ->
                         val shape = when {
                             lastIdx == 0 -> RoundedCornerShape(16.dp)
                             idx == 0 -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
@@ -348,7 +406,18 @@ fun SearchScreen(
 
     val picker = activePicker
     if (picker != null) {
-        ModalBottomSheet(onDismissRequest = { activePicker = null }) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val scope = rememberCoroutineScope()
+
+        fun select(update: (ExpenseSearchFilter) -> ExpenseSearchFilter) {
+            filter = update(filter)
+            scope.hideSheetThen(sheetState) { activePicker = null }
+        }
+
+        ModalBottomSheet(
+            sheetState = sheetState,
+            onDismissRequest = { activePicker = null }
+        ) {
             when (picker) {
                 FilterPickerType.CATEGORY -> OptionPickerSheet(
                     title = "筛选分类",
@@ -359,26 +428,23 @@ fun SearchScreen(
                     },
                     selected = filter.categoryPrimary ?: "全部分类",
                     onSelect = { chosen ->
-                        filter = filter.copy(categoryPrimary = if (chosen == "全部分类") null else chosen)
-                        activePicker = null
+                        select { it.copy(categoryPrimary = if (chosen == "全部分类") null else chosen) }
                     }
                 )
                 FilterPickerType.PLATFORM -> OptionPickerSheet(
                     title = "筛选购买平台",
-                    options = listOf("全部平台") + result.availablePlatforms,
+                    options = listOf("全部平台") + availablePlatforms,
                     selected = filter.purchasePlatform ?: "全部平台",
                     onSelect = { chosen ->
-                        filter = filter.copy(purchasePlatform = if (chosen == "全部平台") null else chosen)
-                        activePicker = null
+                        select { it.copy(purchasePlatform = if (chosen == "全部平台") null else chosen) }
                     }
                 )
                 FilterPickerType.PAYMENT_METHOD -> OptionPickerSheet(
                     title = "筛选支付方式",
-                    options = listOf("全部方式") + result.availablePaymentMethods,
+                    options = listOf("全部方式") + availablePaymentMethods,
                     selected = filter.paymentMethod ?: "全部方式",
                     onSelect = { chosen ->
-                        filter = filter.copy(paymentMethod = if (chosen == "全部方式") null else chosen)
-                        activePicker = null
+                        select { it.copy(paymentMethod = if (chosen == "全部方式") null else chosen) }
                     }
                 )
                 FilterPickerType.SORT -> OptionPickerSheet(
@@ -386,15 +452,24 @@ fun SearchScreen(
                     options = ExpenseSortOrder.entries.map { it.label },
                     selected = filter.sortOrder.label,
                     onSelect = { chosen ->
-                        val nextOrder = ExpenseSortOrder.entries.firstOrNull { it.label == chosen } ?: ExpenseSortOrder.TIME_DESC
-                        filter = filter.copy(sortOrder = nextOrder)
-                        activePicker = null
+                        val nextOrder = ExpenseSortOrder.entries.first { it.label == chosen }
+                        select { it.copy(sortOrder = nextOrder) }
                     }
                 )
             }
         }
     }
 }
+
+private fun formatSearchTotals(totals: Map<String, Long>, type: TransactionType): String =
+    totals.entries.sortedBy { if (it.key == "CNY") "" else it.key }
+        .joinToString(" · ") { (currency, sum) ->
+            if (type == TransactionType.INCOME) {
+                MoneyFormatters.formatSignedAmount(sum, currency, type)
+            } else {
+                MoneyFormatters.formatAmount(sum, currency)
+            }
+        }
 
 @Composable
 private fun SearchFilterChip(

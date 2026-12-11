@@ -23,10 +23,16 @@ object LedgerMotion {
     const val SHORT = 150
     const val MEDIUM = 300
     const val LONG = 450
+    /** 金额数字滚动（AnimatedMoneyText） */
+    const val MONEY_ROLL = 420
 
     fun <T> fadeSpec(duration: Int = SHORT): FiniteAnimationSpec<T> = tween(duration, easing = Standard)
     fun <T> enterSpec(duration: Int = MEDIUM): FiniteAnimationSpec<T> = tween(duration, easing = EmphasizedDecelerate)
     fun <T> exitSpec(duration: Int = SHORT): FiniteAnimationSpec<T> = tween(duration, easing = EmphasizedAccelerate)
+
+    /** 行高亮：等待 SHORT 后在 LONG 内淡出（撤销、合并、字段保存后的定位提示） */
+    fun <T> highlightFadeSpec(): FiniteAnimationSpec<T> =
+        tween(LONG, delayMillis = SHORT, easing = Standard)
 
     /** 列表项增删 / 位置变化（LazyColumn animateItem 使用） */
     val itemPlacement: FiniteAnimationSpec<IntOffset> = spring(
@@ -49,4 +55,21 @@ object LedgerMotion {
         dampingRatio = 0.85f,
         stiffness = Spring.StiffnessMediumLow
     )
+
+    /** 记一笔二级分类浮卡形变：展开 / 收起 */
+    val morphOpen: FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.76f,
+        stiffness = 420f
+    )
+    val morphClose: FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.92f,
+        stiffness = 560f
+    )
+
+    /** 列表错峰入场：单项弹簧 + 每项间隔 */
+    val staggerItem: FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.72f,
+        stiffness = Spring.StiffnessMedium
+    )
+    const val STAGGER_STEP_MS = 16
 }

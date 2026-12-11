@@ -201,7 +201,8 @@ class ExpenseAnalyticsAndSearchTest {
             currentMonth = currentMonth
         )
         assertEquals(listOf(2L, 1L), monthDesc.expenses.map { it.id })
-        assertEquals(5378L, monthDesc.totalByCurrency["CNY"])
+        assertEquals(mapOf("CNY" to 5378L), monthDesc.expenseTotalByCurrency)
+        assertTrue(monthDesc.incomeTotalByCurrency.isEmpty())
 
         // 按支付渠道 + 资金账户交叉筛选
         val byChannelAndAccount = ExpenseSearchEngine.search(
@@ -210,6 +211,24 @@ class ExpenseAnalyticsAndSearchTest {
             currentMonth = currentMonth
         )
         assertEquals(listOf(3L), byChannelAndAccount.expenses.map { it.id })
+    }
+
+    @Test
+    fun `search totals separate income and expenses by currency with all transaction types selected`() {
+        val date = LocalDate.of(2026, 12, 9)
+        val expenses = listOf(
+            expenseAt(1, date, 1_200L, "商店", "购物", ""),
+            expenseAt(2, date, 800L, "商店", "购物", ""),
+            expenseAt(3, date, 500L, "书店", "学习", "", currency = "USD"),
+            expenseAt(4, date, 20_000L, "公司", "工资", "").copy(transactionType = TransactionType.INCOME),
+            expenseAt(5, date, 4_500L, "银行", "理财", "", currency = "USD").copy(transactionType = TransactionType.INCOME)
+        )
+
+        val result = ExpenseSearchEngine.search(expenses, ExpenseSearchFilter())
+
+        assertEquals(5, result.expenses.size)
+        assertEquals(mapOf("CNY" to 2_000L, "USD" to 500L), result.expenseTotalByCurrency)
+        assertEquals(mapOf("CNY" to 20_000L, "USD" to 4_500L), result.incomeTotalByCurrency)
     }
 
     @Test

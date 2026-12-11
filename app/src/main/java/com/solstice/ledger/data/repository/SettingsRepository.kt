@@ -12,6 +12,7 @@ import org.json.JSONArray
 
 class SettingsRepository(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val updateLock = Any()
 
     private val _settings = MutableStateFlow(load())
     val settings: StateFlow<AiSettings> = _settings.asStateFlow()
@@ -19,9 +20,11 @@ class SettingsRepository(context: Context) {
     val current: AiSettings get() = _settings.value
 
     fun update(transform: (AiSettings) -> AiSettings) {
-        val next = transform(_settings.value)
-        save(next)
-        _settings.value = next
+        synchronized(updateLock) {
+            val next = transform(_settings.value)
+            save(next)
+            _settings.value = next
+        }
     }
 
     private fun load(): AiSettings {
@@ -53,6 +56,7 @@ class SettingsRepository(context: Context) {
                 cachedModels = cachedModels
             ),
             listenerEnabled = prefs.getBoolean(KEY_LISTENER_ENABLED, true),
+            monitoredPackages = decodeModelList(prefs.getString(KEY_MONITORED_PACKAGES, null)).toSet(),
             smsDirectListenEnabled = prefs.getBoolean(KEY_SMS_DIRECT_LISTEN, false),
             keepAliveEnabled = prefs.getBoolean(KEY_KEEP_ALIVE, false),
             monthlyBudgetMinor = prefs.getLong(KEY_MONTHLY_BUDGET_MINOR, 0L).coerceAtLeast(0L),
@@ -75,6 +79,7 @@ class SettingsRepository(context: Context) {
             .putString(KEY_MODEL_ID, s.modelConfig.modelId.trim())
             .putString(KEY_MODELS_JSON, encodeModelList(s.modelConfig.cachedModels))
             .putBoolean(KEY_LISTENER_ENABLED, s.listenerEnabled)
+            .putString(KEY_MONITORED_PACKAGES, encodeModelList(s.monitoredPackages.toList()))
             .putBoolean(KEY_SMS_DIRECT_LISTEN, s.smsDirectListenEnabled)
             .putBoolean(KEY_KEEP_ALIVE, s.keepAliveEnabled)
             .putLong(KEY_MONTHLY_BUDGET_MINOR, s.monthlyBudgetMinor.coerceAtLeast(0L))
@@ -113,6 +118,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_MODELS_JSON = "models_json"
 
         private const val KEY_LISTENER_ENABLED = "listener_enabled"
+        private const val KEY_MONITORED_PACKAGES = "monitored_packages_json"
         private const val KEY_SMS_DIRECT_LISTEN = "sms_direct_listen_enabled"
         private const val KEY_KEEP_ALIVE = "keep_alive"
         private const val KEY_MONTHLY_BUDGET_MINOR = "monthly_budget_minor"

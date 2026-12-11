@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -77,6 +78,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -121,10 +123,17 @@ import kotlinx.coroutines.launch
 enum class SettingsPage(val title: String) {
     HOME("设置"),
     AUTO_CAPTURE("自动记账"),
+    MONITORED_APPS("监听应用"),
     AI_MODEL("AI 模型"),
     MEMORY("记账记忆"),
     APPEARANCE("外观"),
-    ABOUT("关于")
+    ABOUT("关于");
+
+    val parent: SettingsPage
+        get() = when (this) {
+            MONITORED_APPS -> AUTO_CAPTURE
+            else -> HOME
+        }
 }
 
 /**
@@ -164,9 +173,9 @@ fun SettingsScreen(
             snackbarHostState.showSnackbar(message)
         }
     }
-    val goHome = { page = SettingsPage.HOME }
+    val goBack = { page = page.parent }
 
-    BackHandler(enabled = page != SettingsPage.HOME, onBack = goHome)
+    BackHandler(enabled = page != SettingsPage.HOME, onBack = goBack)
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -196,18 +205,39 @@ fun SettingsScreen(
                     onNavigate = { page = it }
                 )
 
-                SettingsPage.AUTO_CAPTURE -> SettingsPageScaffold(title = target.title, onBack = goHome) {
+                SettingsPage.AUTO_CAPTURE -> SettingsPageScaffold(title = target.title, onBack = goBack) {
                     autoCapturePageContent(
                         settings = settings,
                         permissionStatus = permissionStatus,
                         onRefreshPermissions = onRefreshPermissions,
                         onOpenPermissionSheet = onOpenPermissionSheet,
+                        onOpenMonitoredApps = { page = SettingsPage.MONITORED_APPS },
                         onUpdateSettings = onUpdateSettings,
                         onNotice = showNotice
                     )
                 }
 
-                SettingsPage.AI_MODEL -> SettingsPageScaffold(title = target.title, onBack = goHome) {
+                SettingsPage.MONITORED_APPS -> {
+                    val appsState = rememberMonitoredAppsState()
+                    SettingsPageScaffold(
+                        title = target.title,
+                        onBack = goBack,
+                        itemSpacing = 0.dp
+                    ) {
+                        monitoredAppsContent(
+                            state = appsState,
+                            selected = settings.monitoredPackages,
+                            onTogglePackage = { pkg, enabled ->
+                                onUpdateSettings { cur ->
+                                    val next = if (enabled) cur.monitoredPackages + pkg else cur.monitoredPackages - pkg
+                                    cur.copy(monitoredPackages = next)
+                                }
+                            }
+                        )
+                    }
+                }
+
+                SettingsPage.AI_MODEL -> SettingsPageScaffold(title = target.title, onBack = goBack) {
                     item(key = "model_form") {
                         AiModelConfigForm(
                             settings = settings,
@@ -221,7 +251,7 @@ fun SettingsScreen(
 
                 SettingsPage.MEMORY -> MemoryPage(
                     memories = memories,
-                    onBack = goHome,
+                    onBack = goBack,
                     onDeleteMemory = { id -> scope.launch { onDeleteMemory(id) } },
                     onClearMemories = {
                         scope.launch {
@@ -231,7 +261,7 @@ fun SettingsScreen(
                     }
                 )
 
-                SettingsPage.APPEARANCE -> SettingsPageScaffold(title = target.title, onBack = goHome) {
+                SettingsPage.APPEARANCE -> SettingsPageScaffold(title = target.title, onBack = goBack) {
                     item(key = "palettes") {
                         ThemePaletteGroup(
                             selected = settings.themePalette,
@@ -240,7 +270,7 @@ fun SettingsScreen(
                     }
                 }
 
-                SettingsPage.ABOUT -> SettingsPageScaffold(title = target.title, onBack = goHome) {
+                SettingsPage.ABOUT -> SettingsPageScaffold(title = target.title, onBack = goBack) {
                     aboutPageContent(
                         expenses = expenses,
                         includePreRelease = settings.includePreReleaseUpdates,
@@ -312,7 +342,8 @@ private fun SettingsPageScaffold(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .imePadding(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(itemSpacing),
             content = content
@@ -368,46 +399,76 @@ private fun SettingsHome(
     val context = LocalContext.current
     val versionName = remember { readVersionName(context) }
     val needsCorePermission = settings.listenerEnabled && !permissionStatus.isCoreReady
+    val needsMonitoredApps = settings.listenerEnabled && permissionStatus.isCoreReady && settings.monitoredPackages.isEmpty()
+    val bannerKind = when {
+        needsCorePermission -> SettingsHomeBanner.PERMISSION
+        needsMonitoredApps -> SettingsHomeBanner.MONITORED_APPS
+        else -> null
+    }
+    var lastBanner by remember { mutableStateOf(SettingsHomeBanner.PERMISSION) }
+    SideEffect {
+        if (bannerKind != null) lastBanner = bannerKind
+    }
 
     val aboutSummary: String
-    val aboutHighlight: Boolean
+    val aboutSummaryKey: String
     when {
         updateState is AppUpdateUiState.Downloading -> {
             val pct = updateState.progressFraction?.let { "${(it * 100f).roundToInt()}%" } ?: "…"
             aboutSummary = "下载中 $pct"
-            aboutHighlight = true
+            aboutSummaryKey = "downloading"
         }
         updateState is AppUpdateUiState.ReadyToInstall -> {
             aboutSummary = "待安装 ${updateState.release.displayTag}"
-            aboutHighlight = true
+            aboutSummaryKey = "ready"
         }
         badgeRelease != null -> {
             aboutSummary = "发现 ${badgeRelease.displayTag}"
-            aboutHighlight = true
+            aboutSummaryKey = "available"
         }
         else -> {
             aboutSummary = versionName
-            aboutHighlight = false
+            aboutSummaryKey = "version"
         }
     }
 
     val autoSummary = when {
         !settings.listenerEnabled -> "未开启"
+        !permissionStatus.isCoreReady -> "缺 ${permissionStatus.missingCount} 项权限"
+        settings.monitoredPackages.isEmpty() -> "未选应用"
         permissionStatus.missingCount > 0 -> "缺 ${permissionStatus.missingCount} 项权限"
-        else -> "已开启"
+        else -> "已开启 · ${settings.monitoredPackages.size} 个应用"
     }
 
     SettingsPageScaffold(title = SettingsPage.HOME.title, onBack = null, itemSpacing = 0.dp) {
         item(key = "permission_banner") {
             AnimatedVisibility(
-                visible = needsCorePermission,
+                visible = bannerKind != null,
                 enter = expandVertically(LedgerMotion.enterSpec()) + fadeIn(LedgerMotion.enterSpec()),
                 exit = shrinkVertically(LedgerMotion.exitSpec()) + fadeOut(LedgerMotion.exitSpec())
             ) {
-                PermissionBanner(
-                    onAction = onOpenPermissionSheet,
+                AnimatedContent(
+                    targetState = lastBanner,
+                    transitionSpec = {
+                        fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith
+                            fadeOut(LedgerMotion.fadeSpec()) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
+                    },
+                    label = "settings_home_banner",
                     modifier = Modifier.padding(bottom = 16.dp)
-                )
+                ) { kind ->
+                    when (kind) {
+                        SettingsHomeBanner.PERMISSION -> AlertBanner(
+                            message = "未开启通知使用权，无法自动记账",
+                            actionLabel = "去开启",
+                            onAction = onOpenPermissionSheet
+                        )
+                        SettingsHomeBanner.MONITORED_APPS -> AlertBanner(
+                            message = "还没选择要监听的应用，无法自动记账",
+                            actionLabel = "去选择",
+                            onAction = { onNavigate(SettingsPage.MONITORED_APPS) }
+                        )
+                    }
+                }
             }
         }
 
@@ -417,7 +478,7 @@ private fun SettingsHome(
                     icon = Icons.Rounded.NotificationsActive,
                     title = SettingsPage.AUTO_CAPTURE.title,
                     summary = autoSummary,
-                    isAlert = needsCorePermission,
+                    isAlert = needsCorePermission || needsMonitoredApps,
                     onClick = { onNavigate(SettingsPage.AUTO_CAPTURE) }
                 )
                 GroupDivider(startIndent = EntryDividerIndent)
@@ -458,7 +519,8 @@ private fun SettingsHome(
                     icon = Icons.Rounded.Info,
                     title = SettingsPage.ABOUT.title,
                     summary = aboutSummary,
-                    isHighlight = aboutHighlight,
+                    summaryKey = aboutSummaryKey,
+                    isHighlight = aboutSummaryKey != "version",
                     onClick = { onNavigate(SettingsPage.ABOUT) }
                 )
             }
@@ -468,8 +530,18 @@ private fun SettingsHome(
 
 private val EntryDividerIndent = 56.dp
 
+private enum class SettingsHomeBanner {
+    PERMISSION,
+    MONITORED_APPS
+}
+
 @Composable
-private fun PermissionBanner(onAction: () -> Unit, modifier: Modifier = Modifier) {
+private fun AlertBanner(
+    message: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.errorContainer,
@@ -483,7 +555,7 @@ private fun PermissionBanner(onAction: () -> Unit, modifier: Modifier = Modifier
             Icon(Icons.Rounded.ErrorOutline, contentDescription = null)
             Spacer(Modifier.width(12.dp))
             Text(
-                text = "未开启通知使用权，无法自动记账",
+                text = message,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f)
             )
@@ -491,7 +563,7 @@ private fun PermissionBanner(onAction: () -> Unit, modifier: Modifier = Modifier
                 onClick = onAction,
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer)
             ) {
-                Text("去开启")
+                Text(actionLabel)
             }
         }
     }
@@ -504,7 +576,8 @@ private fun SettingsEntry(
     summary: String,
     onClick: () -> Unit,
     isAlert: Boolean = false,
-    isHighlight: Boolean = false
+    isHighlight: Boolean = false,
+    summaryKey: Any = summary
 ) {
     val summaryColor by animateColorAsState(
         targetValue = when {
@@ -524,14 +597,15 @@ private fun SettingsEntry(
         headlineContent = { Text(title) },
         trailingContent = {
             AnimatedContent(
-                targetState = summary,
+                targetState = summaryKey to summary,
+                contentKey = { it.first },
                 transitionSpec = {
                     fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith
-                        fadeOut(LedgerMotion.fadeSpec()) using SizeTransform(clip = false)
+                        fadeOut(LedgerMotion.fadeSpec()) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
                 },
                 contentAlignment = Alignment.CenterEnd,
                 label = "entry_summary"
-            ) { text ->
+            ) { (_, text) ->
                 Text(
                     text = text,
                     style = MaterialTheme.typography.bodyMedium,
@@ -564,6 +638,7 @@ private fun LazyListScope.autoCapturePageContent(
     permissionStatus: PermissionStatus,
     onRefreshPermissions: () -> Unit,
     onOpenPermissionSheet: () -> Unit,
+    onOpenMonitoredApps: () -> Unit,
     onUpdateSettings: ((AiSettings) -> AiSettings) -> Unit,
     onNotice: (String) -> Unit
 ) {
@@ -584,6 +659,7 @@ private fun LazyListScope.autoCapturePageContent(
                 settings = settings,
                 permissionStatus = permissionStatus,
                 onOpenPermissionSheet = onOpenPermissionSheet,
+                onOpenMonitoredApps = onOpenMonitoredApps,
                 onUpdateSettings = onUpdateSettings,
                 onNotice = onNotice
             )
@@ -622,6 +698,7 @@ private fun AutoCaptureSwitches(
     settings: AiSettings,
     permissionStatus: PermissionStatus,
     onOpenPermissionSheet: () -> Unit,
+    onOpenMonitoredApps: () -> Unit,
     onUpdateSettings: ((AiSettings) -> AiSettings) -> Unit,
     onNotice: (String) -> Unit
 ) {
@@ -641,6 +718,22 @@ private fun AutoCaptureSwitches(
             onCheckedChange = { enabled ->
                 onUpdateSettings { it.copy(listenerEnabled = enabled) }
                 if (enabled && !permissionStatus.notificationListenerGranted) onOpenPermissionSheet()
+            }
+        )
+        GroupDivider()
+        val monitoredCount = settings.monitoredPackages.size
+        val emptyAlert = settings.listenerEnabled && monitoredCount == 0
+        ListItem(
+            modifier = Modifier.clickable(onClick = onOpenMonitoredApps),
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            headlineContent = { Text("监听应用") },
+            supportingContent = { Text("仅处理勾选应用发来的付款通知") },
+            trailingContent = {
+                Text(
+                    text = if (monitoredCount == 0) "未选应用" else "已选 $monitoredCount 个",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (emptyAlert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         )
         GroupDivider()

@@ -27,6 +27,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -38,8 +39,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.solstice.ledger.ui.components.DirectionalSlideContent
+import com.solstice.ledger.ui.components.hideSheetThen
 import com.solstice.ledger.ui.theme.LedgerMotion
-import kotlinx.coroutines.launch
 import java.time.YearMonth
 
 /**
@@ -56,16 +57,22 @@ internal fun MonthPickerSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     var year by remember { mutableIntStateOf(selected.year) }
+    var pendingSelection by remember { mutableStateOf<YearMonth?>(null) }
 
-    fun closeWith(action: () -> Unit) {
-        action()
-        scope.launch { sheetState.hide() }.invokeOnCompletion {
-            if (!sheetState.isVisible) onDismiss()
-        }
+    fun finishSelection() {
+        val month = pendingSelection
+        pendingSelection = null
+        month?.let(onSelect)
+        onDismiss()
+    }
+
+    fun select(month: YearMonth) {
+        pendingSelection = month
+        scope.hideSheetThen(sheetState, ::finishSelection)
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::finishSelection,
         sheetState = sheetState
     ) {
         Column(
@@ -112,10 +119,10 @@ internal fun MonthPickerSheet(
                                 val ym = YearMonth.of(y, m)
                                 MonthCell(
                                     label = "${m}月",
-                                    selected = ym == selected,
+                                    selected = ym == (pendingSelection ?: selected),
                                     isCurrent = ym == YearMonth.now(),
                                     enabled = ym <= maxMonth,
-                                    onClick = { closeWith { onSelect(ym) } },
+                                    onClick = { select(ym) },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -143,12 +150,16 @@ private fun MonthCell(
         animationSpec = LedgerMotion.fadeSpec(),
         label = "monthCellBg"
     )
-    val fg = when {
-        selected -> scheme.onPrimary
-        !enabled -> scheme.onSurface.copy(alpha = 0.38f)
-        isCurrent -> scheme.primary
-        else -> scheme.onSurface
-    }
+    val fg by animateColorAsState(
+        targetValue = when {
+            selected -> scheme.onPrimary
+            !enabled -> scheme.onSurface.copy(alpha = 0.38f)
+            isCurrent -> scheme.primary
+            else -> scheme.onSurface
+        },
+        animationSpec = LedgerMotion.fadeSpec(),
+        label = "monthCellText"
+    )
     Box(
         modifier = modifier
             .height(48.dp)

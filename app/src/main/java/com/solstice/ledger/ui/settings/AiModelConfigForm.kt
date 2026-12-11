@@ -1,22 +1,30 @@
 package com.solstice.ledger.ui.settings
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
@@ -24,6 +32,7 @@ import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -38,6 +47,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -109,6 +120,7 @@ fun AiModelConfigForm(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .animateContentSize(LedgerMotion.sizeChange)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -136,7 +148,9 @@ fun AiModelConfigForm(
                 },
                 isError = resolvedPreview == INVALID_URL,
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(LedgerMotion.sizeChange)
             )
 
             OutlinedTextField(
@@ -205,6 +219,7 @@ fun AiModelConfigForm(
 
             // 门禁状态行（图标 + 语义色 + 文字），状态切换时淡入淡出
             val gate = when {
+                isTesting -> GateState.TESTING
                 isDraftVerified -> GateState.VERIFIED
                 !lastTestError.isNullOrBlank() -> GateState.FAILED
                 isSameAsSaved -> GateState.SAVED
@@ -213,32 +228,46 @@ fun AiModelConfigForm(
             AnimatedContent(
                 targetState = gate to lastTestError,
                 transitionSpec = {
-                    fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith fadeOut(LedgerMotion.fadeSpec())
+                    fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith
+                        fadeOut(LedgerMotion.fadeSpec()) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
                 },
                 label = "model_gate_status"
             ) { (state, error) ->
                 val color = when (state) {
                     GateState.VERIFIED, GateState.SAVED -> MaterialTheme.colorScheme.primary
                     GateState.FAILED -> MaterialTheme.colorScheme.error
-                    GateState.NEED_TEST -> MaterialTheme.colorScheme.onSurfaceVariant
+                    GateState.NEED_TEST, GateState.TESTING -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = when (state) {
-                            GateState.VERIFIED, GateState.SAVED -> Icons.Rounded.CheckCircleOutline
-                            GateState.FAILED -> Icons.Rounded.ErrorOutline
-                            GateState.NEED_TEST -> Icons.Rounded.Info
-                        },
-                        contentDescription = null,
-                        tint = color,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    if (state == GateState.TESTING) {
+                        Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        }
+                    } else {
+                        val iconEnter = if (state == GateState.VERIFIED) {
+                            scaleIn(LedgerMotion.enterSpec(LedgerMotion.SHORT), initialScale = 0.6f) +
+                                fadeIn(LedgerMotion.fadeSpec())
+                        } else {
+                            EnterTransition.None
+                        }
+                        Icon(
+                            imageVector = when (state) {
+                                GateState.VERIFIED, GateState.SAVED -> Icons.Rounded.CheckCircleOutline
+                                GateState.FAILED -> Icons.Rounded.ErrorOutline
+                                else -> Icons.Rounded.Info
+                            },
+                            contentDescription = null,
+                            tint = color,
+                            modifier = Modifier.size(18.dp).animateEnterExit(enter = iconEnter)
+                        )
+                    }
                     Text(
                         text = when (state) {
+                            GateState.TESTING -> "正在发送 16×16 测试图…"
                             GateState.VERIFIED -> "测试通过，保存后生效"
                             GateState.FAILED -> error.orEmpty()
                             GateState.SAVED -> "已连接"
@@ -286,23 +315,28 @@ fun AiModelConfigForm(
                     },
                     modifier = Modifier.weight(1f)
                 ) {
-                    if (isTesting) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("取消测试")
-                    } else {
-                        Text("测试连接")
-                    }
+                    Text(if (isTesting) "取消测试" else "测试连接")
                 }
 
+                val canSave = isDraftVerified && !isTesting
+                val saveButtonColors = ButtonDefaults.buttonColors()
+                val saveContainerColor by animateColorAsState(
+                    targetValue = if (canSave) saveButtonColors.containerColor else saveButtonColors.disabledContainerColor,
+                    animationSpec = LedgerMotion.fadeSpec(),
+                    label = "model_save_container"
+                )
                 Button(
-                    enabled = isDraftVerified && !isTesting,
+                    enabled = canSave,
                     onClick = {
                         onUpdateSettings { it.copy(modelConfig = currentDraft) }
                         verifiedSignature = null
                         onNotice("已保存模型配置")
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    colors = saveButtonColors.copy(
+                        containerColor = saveContainerColor,
+                        disabledContainerColor = saveContainerColor
+                    )
                 ) {
                     Text("保存")
                 }
@@ -316,7 +350,10 @@ fun AiModelConfigForm(
             if (query.isBlank()) cachedModels else cachedModels.filter { it.contains(query.trim(), ignoreCase = true) }
         }
 
-        ModalBottomSheet(onDismissRequest = { showModelPicker = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showModelPicker = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -334,50 +371,63 @@ fun AiModelConfigForm(
                     onValueChange = { query = it },
                     placeholder = { Text("搜索模型") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
 
-                if (filtered.isEmpty()) {
-                    Text(
-                        text = "没有匹配的模型",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 28.dp, horizontal = 4.dp)
-                    )
-                } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(bottom = 28.dp),
-                        modifier = Modifier.height(360.dp)
-                    ) {
-                        items(filtered, key = { it }) { model ->
-                            val isSelected = model == modelId
-                            ListItem(
-                                modifier = Modifier.clickable {
-                                    modelId = model
-                                    lastTestError = null
-                                    showModelPicker = false
-                                },
-                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                headlineContent = {
-                                    Text(
-                                        text = model,
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                trailingContent = if (isSelected) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = "已选中",
-                                            tint = MaterialTheme.colorScheme.primary
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .height(360.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (filtered.isEmpty()) {
+                        Text(
+                            text = "没有匹配的模型",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(bottom = 28.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            itemsIndexed(filtered, key = { _, model -> model }) { index, model ->
+                                val isSelected = model == modelId
+                                ListItem(
+                                    modifier = Modifier.clickable {
+                                        modelId = model
+                                        lastTestError = null
+                                        showModelPicker = false
+                                    },
+                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                    headlineContent = {
+                                        Text(
+                                            text = model,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                    }
-                                } else null
-                            )
-                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                                    },
+                                    trailingContent = if (isSelected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "已选中",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    } else null
+                                )
+                                if (index < filtered.lastIndex) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -386,7 +436,7 @@ fun AiModelConfigForm(
     }
 }
 
-private enum class GateState { VERIFIED, FAILED, SAVED, NEED_TEST }
+private enum class GateState { TESTING, VERIFIED, FAILED, SAVED, NEED_TEST }
 
 private const val INVALID_URL = "地址格式无效"
 

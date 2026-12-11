@@ -1,6 +1,7 @@
 package com.solstice.ledger.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -55,7 +56,7 @@ fun AnimatedMoneyText(
         if (abs(anim.value - amountMinor.toFloat()) < 0.5f) {
             anim.snapTo(amountMinor.toFloat())
         } else {
-            anim.animateTo(amountMinor.toFloat(), tween(420, easing = LedgerMotion.Emphasized))
+            anim.animateTo(amountMinor.toFloat(), tween(LedgerMotion.MONEY_ROLL, easing = LedgerMotion.Emphasized))
         }
     }
     Text(
@@ -83,10 +84,10 @@ fun <T : Comparable<T>> DirectionalSlideContent(
         transitionSpec = {
             val forward = targetState > initialState
             val dir = if (forward) 1 else -1
-            (slideInHorizontally(LedgerMotion.enterSpec(260)) { w -> dir * w / 5 } +
-                fadeIn(LedgerMotion.fadeSpec(200))) togetherWith
-                (slideOutHorizontally(LedgerMotion.exitSpec(160)) { w -> -dir * w / 5 } +
-                    fadeOut(LedgerMotion.fadeSpec(120)))
+            (slideInHorizontally(LedgerMotion.enterSpec()) { w -> dir * w / 5 } +
+                fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM))) togetherWith
+                (slideOutHorizontally(LedgerMotion.exitSpec()) { w -> -dir * w / 5 } +
+                    fadeOut(LedgerMotion.fadeSpec())) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
         },
         label = "directionalSlide"
     ) { value -> content(value) }

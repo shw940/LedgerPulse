@@ -5,6 +5,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -59,7 +60,6 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -78,6 +78,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -107,8 +108,23 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** 当前打开的单字段编辑器（同一时间只开一个）。 */
-private enum class DetailEditor { AMOUNT, TYPE, CATEGORY, DATE_TIME, MERCHANT, PLATFORM, METHOD, ITEMS, NOTE }
+/** 详情和确认页共用的字段入口及其显示值。 */
+private enum class DetailEditor(val valueIn: (DetailDraft) -> Any?) {
+    AMOUNT(DetailDraft::amountMinor),
+    CURRENCY(DetailDraft::currency),
+    TYPE(DetailDraft::type),
+    CATEGORY(DetailDraft::categoryLabel),
+    DATE_TIME(DetailDraft::occurredAt),
+    MERCHANT(DetailDraft::merchant),
+    PLATFORM(DetailDraft::purchasePlatform),
+    METHOD(DetailDraft::paymentMethod),
+    ITEMS(DetailDraft::items),
+    NOTE(DetailDraft::note)
+}
+
+private class SavedEdit(before: DetailDraft, after: DetailDraft) {
+    val fields = DetailEditor.entries.filter { it.valueIn(before) != it.valueIn(after) }
+}
 
 /**
  * 详情页的可编辑快照：任一字段改动都会以「全量当前值」调用 onSave，
@@ -233,22 +249,22 @@ fun ExpenseDetailScreen(
     val scope = rememberCoroutineScope()
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
-    // 乐观本地快照：点「完成」立即刷新界面，数据库回流后再以存储值为准
+    // 抽屉收起后先更新本地快照，数据库回流后再以存储值为准。
     var draft by remember(expense?.id) { mutableStateOf(expense?.let { DetailDraft.from(it) }) }
     LaunchedEffect(expense) {
         if (expense != null) draft = DetailDraft.from(expense)
     }
 
+    var savedEdit by remember(expense?.id) { mutableStateOf<SavedEdit?>(null) }
     var activeEditor by remember { mutableStateOf<DetailEditor?>(null) }
     var appendEmptyItemRow by remember { mutableStateOf(false) }
     var followUpEditor by remember { mutableStateOf<DetailEditor?>(null) }
-    var showCurrencyMenu by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showMergeSheet by remember { mutableStateOf(false) }
     var isBusy by remember { mutableStateOf(false) }
 
-    /** 只在值确实变化时保存；保存成功轻提示「已保存」，失败回滚到存储值。 */
+    /** 只保存实际变化的值。成功后高亮对应行，失败回滚到存储值。 */
     fun commit(transform: (DetailDraft) -> DetailDraft) {
         val source = expense ?: return
         val current = draft ?: return
@@ -272,8 +288,7 @@ fun ExpenseDetailScreen(
                     next.note,
                     next.occurredAt
                 )
-                snackbarHostState.currentSnackbarData?.dismiss()
-                snackbarHostState.showSnackbar("已保存", duration = SnackbarDuration.Short)
+                savedEdit = SavedEdit(current, next)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -364,8 +379,9 @@ fun ExpenseDetailScreen(
             locked = locked,
             isRefunded = expense.isRefunded,
             refundedAmountMinor = expense.refundedAmountMinor,
-            showCurrencyMenu = showCurrencyMenu,
-            onShowCurrencyMenuChange = { showCurrencyMenu = it },
+            savedEdit = savedEdit,
+            showCurrencyMenu = activeEditor == DetailEditor.CURRENCY,
+            onDismissCurrencyMenu = { activeEditor = null },
             onSelectCurrency = { code -> commit { it.copy(currency = code) } },
             onOpenEditor = { editor, appendRow ->
                 appendEmptyItemRow = appendRow
@@ -476,10 +492,10 @@ fun CreateExpenseConfirmScreen(
     val scope = rememberCoroutineScope()
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
+    var savedEdit by remember { mutableStateOf<SavedEdit?>(null) }
     var activeEditor by remember { mutableStateOf<DetailEditor?>(null) }
     var appendEmptyItemRow by remember { mutableStateOf(false) }
     var followUpEditor by remember { mutableStateOf<DetailEditor?>(null) }
-    var showCurrencyMenu by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
 
     val detailDraft = remember(pendingDraft) { pendingDraft?.let(DetailDraft::fromPending) }
@@ -490,6 +506,7 @@ fun CreateExpenseConfirmScreen(
         val next = transform(current)
         if (next != current) {
             onDraftChange(next.applyToPending(base))
+            savedEdit = SavedEdit(current, next)
         }
     }
 
@@ -587,8 +604,9 @@ fun CreateExpenseConfirmScreen(
             locked = emptySet(),
             isRefunded = false,
             refundedAmountMinor = 0L,
-            showCurrencyMenu = showCurrencyMenu,
-            onShowCurrencyMenuChange = { showCurrencyMenu = it },
+            savedEdit = savedEdit,
+            showCurrencyMenu = activeEditor == DetailEditor.CURRENCY,
+            onDismissCurrencyMenu = { activeEditor = null },
             onSelectCurrency = { code -> updateDraft { it.copy(currency = code) } },
             onOpenEditor = { editor, appendRow ->
                 appendEmptyItemRow = appendRow
@@ -632,12 +650,26 @@ private fun DetailContentList(
     locked: Set<ExpenseField>,
     isRefunded: Boolean,
     refundedAmountMinor: Long,
+    savedEdit: SavedEdit?,
     showCurrencyMenu: Boolean,
-    onShowCurrencyMenuChange: (Boolean) -> Unit,
+    onDismissCurrencyMenu: () -> Unit,
     onSelectCurrency: (String) -> Unit,
     onOpenEditor: (DetailEditor, appendEmptyItemRow: Boolean) -> Unit,
     contentPadding: PaddingValues
 ) {
+    val highlightColor = MaterialTheme.colorScheme.primaryContainer
+    val highlightAlpha = remember(savedEdit) { Animatable(if (savedEdit == null) 0f else 0.35f) }
+    LaunchedEffect(savedEdit) {
+        if (savedEdit != null) highlightAlpha.animateTo(0f, LedgerMotion.highlightFadeSpec())
+    }
+
+    fun highlight(field: DetailEditor): Modifier =
+        if (savedEdit != null && field in savedEdit.fields) {
+            Modifier.drawBehind { drawRect(highlightColor, alpha = highlightAlpha.value) }
+        } else {
+            Modifier
+        }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
@@ -647,6 +679,7 @@ private fun DetailContentList(
         item(key = "receipt") {
             ReceiptHeader(
                 draft = current,
+                amountModifier = highlight(DetailEditor.AMOUNT),
                 isRefunded = isRefunded,
                 refundedAmountMinor = refundedAmountMinor,
                 onAmountClick = { onOpenEditor(DetailEditor.AMOUNT, false) }
@@ -659,6 +692,7 @@ private fun DetailContentList(
                 DetailFieldRow(
                     icon = Icons.Rounded.SwapVert,
                     label = "类型",
+                    modifier = highlight(DetailEditor.TYPE),
                     value = current.type.label,
                     onClick = { onOpenEditor(DetailEditor.TYPE, false) }
                 )
@@ -666,6 +700,7 @@ private fun DetailContentList(
                 DetailFieldRow(
                     icon = Icons.Rounded.Category,
                     label = "分类",
+                    modifier = highlight(DetailEditor.CATEGORY),
                     value = current.categoryLabel,
                     locked = ExpenseField.CATEGORY in locked,
                     onClick = { onOpenEditor(DetailEditor.CATEGORY, false) }
@@ -674,6 +709,7 @@ private fun DetailContentList(
                 DetailFieldRow(
                     icon = Icons.Rounded.Schedule,
                     label = "时间",
+                    modifier = highlight(DetailEditor.DATE_TIME),
                     value = formatReceiptDateTime(current.occurredAt),
                     locked = ExpenseField.OCCURRED_AT in locked,
                     onClick = { onOpenEditor(DetailEditor.DATE_TIME, false) }
@@ -683,15 +719,16 @@ private fun DetailContentList(
                     DetailFieldRow(
                         icon = Icons.Rounded.CurrencyExchange,
                         label = "币种",
+                        modifier = highlight(DetailEditor.CURRENCY),
                         value = currencyDisplay(current.currency),
-                        onClick = { onShowCurrencyMenuChange(true) }
+                        onClick = { onOpenEditor(DetailEditor.CURRENCY, false) }
                     )
                     Box(modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp)) {
                         CurrencyDropdownMenu(
                             expanded = showCurrencyMenu,
                             selectedCode = current.currency,
                             onSelect = onSelectCurrency,
-                            onDismissRequest = { onShowCurrencyMenuChange(false) }
+                            onDismissRequest = onDismissCurrencyMenu
                         )
                     }
                 }
@@ -700,7 +737,7 @@ private fun DetailContentList(
 
         // 分组 3：商品信息
         item(key = "items") {
-            DetailGroup(title = "商品信息") {
+            DetailGroup(title = "商品信息", contentModifier = highlight(DetailEditor.ITEMS)) {
                 ItemsGroupContent(
                     items = current.items,
                     currency = current.currency,
@@ -717,6 +754,7 @@ private fun DetailContentList(
                 DetailFieldRow(
                     icon = Icons.Rounded.Storefront,
                     label = "商户",
+                    modifier = highlight(DetailEditor.MERCHANT),
                     value = displayMerchant(current, locked),
                     locked = ExpenseField.MERCHANT in locked,
                     onClick = { onOpenEditor(DetailEditor.MERCHANT, false) }
@@ -725,6 +763,7 @@ private fun DetailContentList(
                 DetailFieldRow(
                     icon = Icons.Rounded.LocalMall,
                     label = "购买平台",
+                    modifier = highlight(DetailEditor.PLATFORM),
                     value = current.purchasePlatform,
                     locked = ExpenseField.PURCHASE_PLATFORM in locked,
                     onClick = { onOpenEditor(DetailEditor.PLATFORM, false) }
@@ -733,6 +772,7 @@ private fun DetailContentList(
                 DetailFieldRow(
                     icon = Icons.Rounded.AccountBalanceWallet,
                     label = "支付方式",
+                    modifier = highlight(DetailEditor.METHOD),
                     value = current.paymentMethod,
                     locked = ExpenseField.FUNDING_ACCOUNT in locked,
                     onClick = { onOpenEditor(DetailEditor.METHOD, false) }
@@ -742,7 +782,7 @@ private fun DetailContentList(
 
         // 分组 5：备注信息
         item(key = "note") {
-            DetailGroup(title = "备注信息") {
+            DetailGroup(title = "备注信息", contentModifier = highlight(DetailEditor.NOTE)) {
                 if (current.note.isBlank()) {
                     ActionRow(
                         text = "添加备注",
@@ -893,7 +933,7 @@ private fun DetailFieldEditorSheets(
             onDismiss = onDismiss
         )
 
-        null -> Unit
+        DetailEditor.CURRENCY, null -> Unit // 币种菜单锚定在基本信息行。
     }
 }
 
@@ -902,6 +942,7 @@ private fun DetailFieldEditorSheets(
 @Composable
 private fun ReceiptHeader(
     draft: DetailDraft,
+    amountModifier: Modifier,
     isRefunded: Boolean,
     refundedAmountMinor: Long,
     onAmountClick: () -> Unit
@@ -952,6 +993,7 @@ private fun ReceiptHeader(
         Box(
             modifier = Modifier
                 .clip(MaterialTheme.shapes.medium)
+                .then(amountModifier)
                 .clickable(onClickLabel = "编辑金额", onClick = onAmountClick)
                 .padding(horizontal = 12.dp, vertical = 4.dp)
         ) {
@@ -1007,6 +1049,7 @@ private fun ReceiptHeader(
 @Composable
 private fun DetailGroup(
     title: String,
+    contentModifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1024,7 +1067,8 @@ private fun DetailGroup(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .animateContentSize(LedgerMotion.sizeChange),
+                    .animateContentSize(LedgerMotion.sizeChange)
+                    .then(contentModifier),
                 content = content
             )
         }
@@ -1047,10 +1091,11 @@ private fun DetailFieldRow(
     label: String,
     value: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     locked: Boolean = false
 ) {
     ListItem(
-        modifier = Modifier.clickable(onClickLabel = "编辑$label", onClick = onClick),
+        modifier = modifier.clickable(onClickLabel = "编辑$label", onClick = onClick),
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         leadingContent = {
             Icon(
@@ -1119,8 +1164,8 @@ private fun AnimatedFieldValue(
         transitionSpec = {
             (fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) +
                 slideInVertically(LedgerMotion.enterSpec()) { h -> h / 3 }) togetherWith
-                fadeOut(LedgerMotion.fadeSpec(100)) using
-                SizeTransform(clip = false)
+                fadeOut(LedgerMotion.fadeSpec()) using
+                SizeTransform(clip = false) { _, _ -> LedgerMotion.sizeChange }
         },
         label = "fieldValue"
     ) { v ->

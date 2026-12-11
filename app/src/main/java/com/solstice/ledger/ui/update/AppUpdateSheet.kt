@@ -1,6 +1,8 @@
 package com.solstice.ledger.ui.update
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -137,7 +139,7 @@ fun AppUpdateSheet(
                 contentKey = { it::class },
                 transitionSpec = {
                     fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith
-                        fadeOut(LedgerMotion.fadeSpec())
+                        fadeOut(LedgerMotion.fadeSpec()) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
                 },
                 label = "update_sheet_actions"
             ) { target ->
@@ -443,8 +445,13 @@ private fun DownloadingActions(
         }
 
         if (fraction != null) {
+            val animatedProgress by animateFloatAsState(
+                targetValue = fraction,
+                animationSpec = LedgerMotion.fadeSpec(LedgerMotion.MEDIUM),
+                label = "update_download_progress"
+            )
             LinearProgressIndicator(
-                progress = { fraction },
+                progress = { animatedProgress },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp),

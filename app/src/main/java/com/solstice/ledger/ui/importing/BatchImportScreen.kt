@@ -7,6 +7,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -78,9 +79,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
@@ -278,7 +279,7 @@ fun BatchImportScreen(
         if (uris.isEmpty()) return
         scope.launch {
             val inspected = withContext(Dispatchers.IO) {
-                uris.map { uri -> BatchSourcePreprocessor.inspectUri(context, uri) }
+                uris.distinct().map { uri -> BatchSourcePreprocessor.inspectUri(context, uri) }
             }
             val existingSet = selectedSources.map { it.uri }.toHashSet()
             val merged = selectedSources + inspected.filterNot { it.uri in existingSet }
@@ -292,7 +293,7 @@ fun BatchImportScreen(
     // 接收来自微信 / 文件管理器「分享 / 打开方式 → 清记」传入的文件 URI，直达识别
     LaunchedEffect(incomingFileUris) {
         if (incomingFileUris.isNotEmpty()) {
-            val copy = incomingFileUris.toList()
+            val copy = incomingFileUris.distinct()
             onClearIncomingFiles()
             val inspected = withContext(Dispatchers.IO) {
                 copy.map { uri -> BatchSourcePreprocessor.inspectUri(context, uri) }
@@ -321,6 +322,9 @@ fun BatchImportScreen(
     }
 
     val selectedCount = remember(items) { items.count { it.selected } }
+    val showStartBar = stage == BatchImportStage.SELECT_SOURCE && selectedSources.isNotEmpty()
+    val showStopBar = stage == BatchImportStage.PROCESSING
+    val showCommitBar = stage == BatchImportStage.REVIEW && items.isNotEmpty()
 
     Scaffold(
         modifier = Modifier
@@ -362,83 +366,75 @@ fun BatchImportScreen(
             )
         },
         bottomBar = {
-            when (stage) {
-                BatchImportStage.SELECT_SOURCE -> {
-                    if (selectedSources.isNotEmpty()) {
-                        StickyImportBottomBar {
-                            Button(
-                                onClick = { startExtraction(selectedSources) },
-                                enabled = modelConfigured,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("开始识别（${selectedSources.size} 项）")
-                            }
-                        }
+            Box(contentAlignment = Alignment.BottomCenter) {
+                StickyImportBottomBar(visible = showStartBar) {
+                    Button(
+                        onClick = { startExtraction(selectedSources) },
+                        enabled = showStartBar && modelConfigured,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        val sourceCount = selectedSources.size
+                        Text(if (sourceCount > 0) "开始识别（$sourceCount 项）" else "开始识别")
                     }
                 }
 
-                BatchImportStage.PROCESSING -> {
-                    StickyImportBottomBar {
-                        OutlinedButton(
-                            onClick = { activeJob?.cancel() },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                        ) {
-                            Text("停止并查看已识别")
-                        }
+                StickyImportBottomBar(visible = showStopBar) {
+                    OutlinedButton(
+                        onClick = { activeJob?.cancel() },
+                        enabled = showStopBar,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Text("停止并查看已识别")
                     }
                 }
 
-                BatchImportStage.REVIEW -> {
-                    if (items.isNotEmpty()) {
-                        StickyImportBottomBar {
-                            Button(
-                                onClick = {
-                                    if (isCommitting || selectedCount == 0) return@Button
-                                    isCommitting = true
-                                    scope.launch {
-                                        try {
-                                            val result = withContext(Dispatchers.IO) {
-                                                engine.commitSelected(items)
-                                            }
-                                            if (result.importedCount > 0) {
-                                                onImportCommitted(result)
-                                            } else {
-                                                showNotice("请至少勾选 1 条有效记录")
-                                            }
-                                        } catch (e: Exception) {
-                                            showNotice("导入失败：${e.message ?: "请重试"}")
-                                        } finally {
-                                            isCommitting = false
-                                        }
+                StickyImportBottomBar(visible = showCommitBar) {
+                    Button(
+                        onClick = {
+                            if (isCommitting || selectedCount == 0) return@Button
+                            isCommitting = true
+                            scope.launch {
+                                try {
+                                    val result = withContext(Dispatchers.IO) {
+                                        engine.commitSelected(items)
                                     }
-                                },
-                                enabled = selectedCount > 0 && !isCommitting,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                            ) {
-                                if (isCommitting) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("正在导入...")
-                                } else {
-                                    Text("导入 $selectedCount 笔")
+                                    if (result.importedCount > 0) {
+                                        onImportCommitted(result)
+                                    } else {
+                                        showNotice("请至少勾选 1 条有效记录")
+                                    }
+                                } catch (e: Exception) {
+                                    showNotice("导入失败：${e.message ?: "请重试"}")
+                                } finally {
+                                    isCommitting = false
                                 }
                             }
+                        },
+                        enabled = showCommitBar && selectedCount > 0 && !isCommitting,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                    ) {
+                        if (isCommitting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("正在导入...")
+                        } else {
+                            Text("导入 $selectedCount 笔")
                         }
                     }
                 }
@@ -451,7 +447,8 @@ fun BatchImportScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
             transitionSpec = {
-                fadeIn(LedgerMotion.enterSpec(220)) togetherWith fadeOut(LedgerMotion.fadeSpec())
+                fadeIn(LedgerMotion.enterSpec()) togetherWith
+                    fadeOut(LedgerMotion.fadeSpec()) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
             },
             label = "batchImportStage"
         ) { currentStage ->
@@ -531,19 +528,25 @@ fun BatchImportScreen(
 }
 
 @Composable
-private fun StickyImportBottomBar(content: @Composable () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        tonalElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth()
+private fun StickyImportBottomBar(visible: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(LedgerMotion.enterSpec()) + expandVertically(LedgerMotion.enterSpec()),
+        exit = fadeOut(LedgerMotion.exitSpec()) + shrinkVertically(LedgerMotion.exitSpec())
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            content()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                content()
+            }
         }
     }
 }
@@ -564,8 +567,7 @@ private fun SelectSourceContent(
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)
     ) {
         if (!modelConfigured) {
             item(key = "model_missing_banner") {
@@ -573,7 +575,13 @@ private fun SelectSourceContent(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.errorContainer,
                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem(
+                            fadeInSpec = LedgerMotion.fadeSpec(),
+                            placementSpec = LedgerMotion.itemPlacement,
+                            fadeOutSpec = LedgerMotion.fadeSpec()
+                        )
                 ) {
                     Row(
                         modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
@@ -600,7 +608,10 @@ private fun SelectSourceContent(
 
         item(key = "pick_cards") {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateItem(placementSpec = LedgerMotion.itemPlacement)
+                    .padding(top = if (modelConfigured) 0.dp else 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 SourcePickerCard(
@@ -625,7 +636,14 @@ private fun SelectSourceContent(
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem(
+                            fadeInSpec = LedgerMotion.fadeSpec(),
+                            placementSpec = LedgerMotion.itemPlacement,
+                            fadeOutSpec = LedgerMotion.fadeSpec()
+                        )
+                        .padding(top = 16.dp)
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -649,7 +667,12 @@ private fun SelectSourceContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
+                        .animateItem(
+                            fadeInSpec = LedgerMotion.fadeSpec(),
+                            placementSpec = LedgerMotion.itemPlacement,
+                            fadeOutSpec = LedgerMotion.fadeSpec()
+                        )
+                        .padding(start = 4.dp, end = 4.dp, top = 16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -664,55 +687,60 @@ private fun SelectSourceContent(
                 }
             }
 
-            item(key = "selected_list") {
+            itemsIndexed(sources, key = { _, source -> source.uri }) { index, source ->
                 Surface(
-                    shape = MaterialTheme.shapes.large,
+                    shape = groupedItemShape(index, sources.size),
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem(
+                            fadeInSpec = LedgerMotion.fadeSpec(),
+                            placementSpec = LedgerMotion.itemPlacement,
+                            fadeOutSpec = LedgerMotion.fadeSpec()
+                        )
                 ) {
                     Column {
-                        sources.forEachIndexed { idx, src ->
-                            if (idx > 0) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = 56.dp, end = 16.dp),
-                                    thickness = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant
-                                )
-                            }
-                            ListItem(
-                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                leadingContent = {
-                                    Icon(
-                                        imageVector = iconForSourceKind(src.kind),
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                },
-                                headlineContent = {
-                                    Text(
-                                        text = src.displayName,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                supportingContent = {
-                                    val sizeText = formatFileSize(src.sizeBytes)
-                                    Text(
-                                        text = if (sizeText.isNotEmpty()) "${src.kind.label} · $sizeText" else src.kind.label,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                },
-                                trailingContent = {
-                                    IconButton(onClick = { onRemoveSource(src.uri) }) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "移除"
-                                        )
-                                    }
-                                }
+                        if (index > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 56.dp, end = 16.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant
                             )
                         }
+                        ListItem(
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            leadingContent = {
+                                Icon(
+                                    imageVector = iconForSourceKind(source.kind),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            headlineContent = {
+                                Text(
+                                    text = source.displayName,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            supportingContent = {
+                                val kindLabel = source.kind.label
+                                val sizeText = formatFileSize(source.sizeBytes)
+                                Text(
+                                    text = if (sizeText.isNotEmpty()) "$kindLabel · $sizeText" else kindLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            trailingContent = {
+                                IconButton(onClick = { onRemoveSource(source.uri) }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "移除"
+                                    )
+                                }
+                            }
+                        )
                     }
                 }
             }
@@ -1159,7 +1187,7 @@ private fun ReviewContent(
                                 imageVector = Icons.Rounded.ExpandMore,
                                 contentDescription = if (expandSkipped) "收起" else "展开",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.rotate(arrowRotation)
+                                modifier = Modifier.graphicsLayer { rotationZ = arrowRotation }
                             )
                         }
 
@@ -1204,7 +1232,7 @@ private fun BatchReviewRow(
             else -> item.categoryPrimary
         }
     }
-    val subtitle = remember(item.occurredAt, item.fundingAccount, item.skipReason, item.status) {
+    val subtitle = remember(item.occurredAt, item.fundingAccount, item.skipReason, item.status, item.categorySecondary, title) {
         val timeText = LedgerTimeFormatters.formatDateTime(item.occurredAt)
         val extra = when {
             item.status == BatchCandidateStatus.SKIPPED && item.skipReason.isNotBlank() -> item.skipReason

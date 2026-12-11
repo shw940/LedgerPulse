@@ -1,19 +1,32 @@
 package com.solstice.ledger.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,6 +76,7 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.material.icons.rounded.WorkOutline
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
@@ -81,16 +95,23 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -100,12 +121,15 @@ import com.solstice.ledger.domain.model.ExpenseItem
 import com.solstice.ledger.domain.model.LedgerTimeFormatters
 import com.solstice.ledger.domain.model.MoneyFormatters
 import com.solstice.ledger.domain.model.TransactionType
+import com.solstice.ledger.ui.theme.LedgerMotion
 import com.solstice.ledger.ui.theme.LedgerSemanticColors
+import kotlinx.coroutines.flow.collectLatest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.concurrent.atomic.AtomicLong
 
 fun categoryIcon(
     primary: String,
@@ -168,18 +192,24 @@ fun categoryIcon(
 fun categoryAccentColors(
     primary: String,
     type: TransactionType = TransactionType.EXPENSE
+): Pair<Color, Color> = categoryAccentColors(primary, type, MaterialTheme.colorScheme)
+
+fun categoryAccentColors(
+    primary: String,
+    type: TransactionType,
+    colorScheme: ColorScheme
 ): Pair<Color, Color> {
-    val (bg, fg) = rawCategoryAccentColors(primary, type)
-    val source = MaterialTheme.colorScheme.primary
+    val (bg, fg) = rawCategoryAccentColors(primary, type, colorScheme)
+    val source = colorScheme.primary
     return LedgerSemanticColors.harmonize(bg, source) to LedgerSemanticColors.harmonize(fg, source)
 }
 
-@Composable
 private fun rawCategoryAccentColors(
     primary: String,
-    type: TransactionType
+    type: TransactionType,
+    colorScheme: ColorScheme
 ): Pair<Color, Color> {
-    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val isDark = colorScheme.surface.luminance() < 0.5f
     if (type == TransactionType.INCOME) {
         return when (primary) {
             "工资" -> if (isDark) Color(0xFF133326) to Color(0xFF72DFB3) else Color(0xFFE6F6EE) to Color(0xFF0D7F54)
@@ -190,7 +220,11 @@ private fun rawCategoryAccentColors(
             "报销" -> if (isDark) Color(0xFF123335) to Color(0xFF72E0E4) else Color(0xFFE6F7F7) to Color(0xFF007377)
             "闲置" -> if (isDark) Color(0xFF3A2315) to Color(0xFFFFB585) else Color(0xFFFFF1E6) to Color(0xFFC2570A)
             "转账" -> if (isDark) Color(0xFF14303B) to Color(0xFF7FD8F2) else Color(0xFFE8F4F8) to Color(0xFF0B6E8C)
-            else -> LedgerSemanticColors.incomeContainer() to LedgerSemanticColors.income()
+            else -> if (isDark) {
+                Color(0xFF113527) to Color(0xFF6EDBAE)
+            } else {
+                Color(0xFFE3F5EC) to Color(0xFF0E7C55)
+            }
         }
     }
     return when (primary) {
@@ -214,7 +248,7 @@ private fun rawCategoryAccentColors(
         "办公" -> if (isDark) Color(0xFF212B3D) to Color(0xFFA8BEE0) else Color(0xFFECF1F9) to Color(0xFF3B527A)
         "金融" -> if (isDark) Color(0xFF342B14) to Color(0xFFF2CA6E) else Color(0xFFFAF3E1) to Color(0xFF8C660C)
         "公益" -> if (isDark) Color(0xFF3B1E22) to Color(0xFFFF9EA8) else Color(0xFFFDEEEF) to Color(0xFFC43B4B)
-        else -> MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
+        else -> colorScheme.surfaceContainerHighest to colorScheme.onSurfaceVariant
     }
 }
 
@@ -263,14 +297,19 @@ fun MultiEvidenceBadge(count: Int, modifier: Modifier = Modifier) {
     }
 }
 
+private val rowIds = AtomicLong()
+private fun nextRowId(): Long = rowIds.incrementAndGet()
+
 data class EditableItemRow(
     val name: String = "",
     val quantityText: String = "1",
-    val unitPriceText: String = ""
+    val unitPriceText: String = "",
+    val id: Long = nextRowId(),
+    val isRemoving: Boolean = false
 ) {
     fun toExpenseItemOrNull(): ExpenseItem? {
         val cleanName = name.trim()
-        if (cleanName.isBlank()) return null
+        if (isRemoving || cleanName.isBlank()) return null
         val qty = quantityText.trim().toIntOrNull()?.coerceAtLeast(1) ?: 1
         val unitMinor = MoneyFormatters.parseSignedMajorToMinor(unitPriceText)
         return ExpenseItem(name = cleanName, quantity = qty, unitPriceMinor = unitMinor)
@@ -288,16 +327,26 @@ data class EditableItemRow(
 /**
  * 多商品明细编辑区（每件商品含名称、数量与单价；套餐组合商品算 1 件）。
  */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ExpenseItemsEditor(
     rows: List<EditableItemRow>,
-    onRowsChange: (List<EditableItemRow>) -> Unit,
+    onRowsChange: ((List<EditableItemRow>) -> List<EditableItemRow>) -> Unit,
     currency: String,
-    locked: Boolean = false
+    locked: Boolean = false,
+    initialFocusRowId: Long? = null
 ) {
+    val initialRowIds = remember { rows.mapTo(mutableSetOf()) { it.id } }
+    var focusRowId by remember { mutableStateOf(initialFocusRowId) }
+
+    fun updateRow(updated: EditableItemRow) {
+        onRowsChange { current ->
+            current.map { if (it.id == updated.id && !it.isRemoving) updated else it }
+        }
+    }
+
     Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -322,7 +371,11 @@ fun ExpenseItemsEditor(
             }
 
             TextButton(
-                onClick = { onRowsChange(rows + EditableItemRow()) },
+                onClick = {
+                    val row = EditableItemRow()
+                    focusRowId = row.id
+                    onRowsChange { it + row }
+                },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -332,92 +385,153 @@ fun ExpenseItemsEditor(
         }
 
         rows.forEachIndexed { index, row ->
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedTextField(
-                        value = row.name,
-                        onValueChange = { v ->
-                            onRowsChange(rows.mapIndexed { i, r -> if (i == index) r.copy(name = v) else r })
-                        },
-                        label = { Text("商品名称") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = {
-                            onRowsChange(rows.filterIndexed { i, _ -> i != index })
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "删除商品",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
-                        )
+            key(row.id) {
+                val visibility = remember {
+                    MutableTransitionState(row.id in initialRowIds && row.id != initialFocusRowId)
+                }
+                visibility.targetState = !row.isRemoving
+                if (row.isRemoving && visibility.isIdle && !visibility.currentState) {
+                    LaunchedEffect(row.id) {
+                        onRowsChange { current -> current.filterNot { it.id == row.id } }
                     }
                 }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                AnimatedVisibility(
+                    visibleState = visibility,
+                    enter = expandVertically(LedgerMotion.enterSpec()) + fadeIn(LedgerMotion.fadeSpec()),
+                    exit = shrinkVertically(LedgerMotion.exitSpec()) + fadeOut(LedgerMotion.fadeSpec())
                 ) {
-                    OutlinedTextField(
-                        value = row.quantityText,
-                        onValueChange = { v ->
-                            val digitsOnly = v.filter { it.isDigit() }
-                            onRowsChange(rows.mapIndexed { i, r -> if (i == index) r.copy(quantityText = digitsOnly) else r })
-                        },
-                        label = { Text("数量") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(0.38f)
-                    )
-                    val isNegative = row.unitPriceText.trim().let { it.startsWith("-") || it.startsWith("−") }
-                    OutlinedTextField(
-                        value = row.unitPriceText,
-                        onValueChange = { v ->
-                            onRowsChange(rows.mapIndexed { i, r -> if (i == index) r.copy(unitPriceText = v) else r })
-                        },
-                        label = { Text(if (isNegative) "优惠 ($currency)" else "单价 ($currency)") },
-                        trailingIcon = {
-                            TextButton(
-                                onClick = {
-                                    val trimmed = row.unitPriceText.trim()
-                                    val toggled = when {
-                                        trimmed.startsWith("-") -> trimmed.drop(1)
-                                        trimmed.startsWith("−") -> trimmed.drop(1)
-                                        trimmed.isEmpty() -> "-"
-                                        else -> "-$trimmed"
-                                    }
-                                    onRowsChange(rows.mapIndexed { i, r -> if (i == index) r.copy(unitPriceText = toggled) else r })
-                                },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                            ) {
-                                Text(
-                                    text = if (isNegative) "− 优惠" else "±",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (isNegative) {
-                                        LedgerSemanticColors.income()
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
+                    val focus = remember { FocusRequester() }
+                    val bringIntoView = remember { BringIntoViewRequester() }
+                    var focused by remember { mutableStateOf(false) }
+                    if (row.id == focusRowId && !row.isRemoving) {
+                        LaunchedEffect(Unit) { focus.requestFocus() }
+                        if (focused) {
+                            val density = LocalDensity.current
+                            val ime = WindowInsets.ime
+                            val imeTarget = WindowInsets.imeAnimationTarget
+                            LaunchedEffect(visibility, ime, imeTarget, density) {
+                                snapshotFlow {
+                                    visibility.isIdle && ime.getBottom(density) == imeTarget.getBottom(density)
+                                }.collectLatest { settled ->
+                                    if (settled) bringIntoView.bringIntoView()
+                                }
                             }
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(0.62f)
+                        }
+                    }
+                    ExpenseItemFields(
+                        row = row,
+                        currency = currency,
+                        showDivider = index < rows.lastIndex,
+                        nameModifier = Modifier
+                            .focusRequester(focus)
+                            .bringIntoViewRequester(bringIntoView)
+                            .onFocusChanged { focused = it.isFocused },
+                        onChange = ::updateRow
                     )
-                }
-
-                if (index < rows.lastIndex) {
-                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ExpenseItemFields(
+    row: EditableItemRow,
+    currency: String,
+    showDivider: Boolean,
+    nameModifier: Modifier,
+    onChange: (EditableItemRow) -> Unit
+) {
+    Column(
+        modifier = Modifier.padding(top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedTextField(
+                enabled = !row.isRemoving,
+                value = row.name,
+                onValueChange = { v ->
+                    onChange(row.copy(name = v))
+                },
+                label = { Text("商品名称") },
+                singleLine = true,
+                modifier = Modifier.weight(1f).then(nameModifier)
+            )
+            IconButton(
+                enabled = !row.isRemoving,
+                onClick = { onChange(row.copy(isRemoving = true)) }
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "删除商品",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedTextField(
+                enabled = !row.isRemoving,
+                value = row.quantityText,
+                onValueChange = { v ->
+                    val digitsOnly = v.filter { it.isDigit() }
+                    onChange(row.copy(quantityText = digitsOnly))
+                },
+                label = { Text("数量") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.weight(0.38f)
+            )
+            val isNegative = row.unitPriceText.trim().let { it.startsWith("-") || it.startsWith("−") }
+            OutlinedTextField(
+                enabled = !row.isRemoving,
+                value = row.unitPriceText,
+                onValueChange = { v ->
+                    onChange(row.copy(unitPriceText = v))
+                },
+                label = { Text(if (isNegative) "优惠 ($currency)" else "单价 ($currency)") },
+                trailingIcon = {
+                    TextButton(
+                        enabled = !row.isRemoving,
+                        onClick = {
+                            val trimmed = row.unitPriceText.trim()
+                            val toggled = when {
+                                trimmed.startsWith("-") -> trimmed.drop(1)
+                                trimmed.startsWith("−") -> trimmed.drop(1)
+                                trimmed.isEmpty() -> "-"
+                                else -> "-$trimmed"
+                            }
+                            onChange(row.copy(unitPriceText = toggled))
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text(
+                            text = if (isNegative) "− 优惠" else "±",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isNegative) {
+                                LedgerSemanticColors.income()
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier.weight(0.62f)
+            )
+        }
+
+        if (showDivider) {
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }

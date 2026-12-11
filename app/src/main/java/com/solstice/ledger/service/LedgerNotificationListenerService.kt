@@ -7,6 +7,7 @@ import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.solstice.ledger.LedgerApp
+import com.solstice.ledger.domain.capture.MonitoredAppFilter
 import com.solstice.ledger.domain.capture.NotificationPreFilter
 import com.solstice.ledger.domain.model.RawNotificationInput
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +42,7 @@ class LedgerNotificationListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         if (sbn.packageName == packageName) return
+        if (!MonitoredAppFilter.isMonitored(sbn.packageName, app.settingsRepository.current)) return
 
         val notification = sbn.notification ?: return
         val extras = notification.extras

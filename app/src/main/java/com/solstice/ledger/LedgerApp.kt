@@ -1,6 +1,7 @@
 package com.solstice.ledger
 
 import android.app.Application
+import com.solstice.ledger.data.apps.InstalledAppSource
 import com.solstice.ledger.data.db.LedgerDatabase
 import com.solstice.ledger.data.reminder.AndroidReminderScheduler
 import com.solstice.ledger.data.repository.LedgerStore
@@ -18,6 +19,7 @@ import com.solstice.ledger.service.NotificationPermissionHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class LedgerApp : Application() {
 
@@ -38,6 +40,8 @@ class LedgerApp : Application() {
     lateinit var batchImportEngine: BatchImportEngine
         private set
     lateinit var updateManager: AppUpdateManager
+        private set
+    lateinit var installedAppSource: InstalledAppSource
         private set
 
     override fun onCreate() {
@@ -88,6 +92,11 @@ class LedgerApp : Application() {
             settingsRepository = settingsRepository,
             scope = appScope
         )
+
+        installedAppSource = InstalledAppSource(this)
+        appScope.launch {
+            installedAppSource.pruneUninstalled(settingsRepository)
+        }
 
         // 若系统已授予通知使用权但服务尚未绑定（如覆盖安装后），自动请求系统重绑
         NotificationPermissionHelper.requestRebindIfPermitted(this)

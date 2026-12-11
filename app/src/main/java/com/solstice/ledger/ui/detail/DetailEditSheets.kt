@@ -1,11 +1,14 @@
 package com.solstice.ledger.ui.detail
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,7 +34,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -41,22 +43,24 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,39 +86,46 @@ import com.solstice.ledger.ui.components.EditableItemRow
 import com.solstice.ledger.ui.components.ExpenseItemsEditor
 import com.solstice.ledger.ui.components.categoryAccentColors
 import com.solstice.ledger.ui.components.categoryIcon
+import com.solstice.ledger.ui.components.hideSheetThen
 import com.solstice.ledger.ui.theme.LedgerMotion
 import com.solstice.ledger.ui.theme.LedgerSemanticColors
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 
-/** 先播放抽屉收起动画，再真正移除抽屉（MD3 推荐做法，避免抽屉瞬间消失）。 */
-@OptIn(ExperimentalMaterial3Api::class)
-private fun CoroutineScope.hideThen(sheetState: SheetState, onHidden: () -> Unit) {
-    launch { sheetState.hide() }.invokeOnCompletion {
-        if (!sheetState.isVisible) onHidden()
-    }
-}
-
-/**
- * 单字段编辑抽屉骨架：标题 + 编辑内容 + 底部唯一主按钮「完成」。
- * 下滑 / 点遮罩关闭视为放弃修改；只有点「完成」才会提交。
- */
+/** 单字段编辑共用确认动作。校验成功后收起抽屉，再提交按下「完成」时的值。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DetailEditSheet(
+private fun <T : Any> DetailEditSheet(
     title: String?,
     onDismiss: () -> Unit,
-    onDone: () -> Boolean,
-    content: @Composable ColumnScope.() -> Unit
+    prepareValue: () -> T?,
+    onConfirm: (T) -> Unit,
+    content: @Composable ColumnScope.(done: () -> Unit) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    var pendingValue by remember { mutableStateOf<T?>(null) }
+    var dismissed by remember { mutableStateOf(false) }
+
+    fun finishDismiss() {
+        if (dismissed) return
+        dismissed = true
+        val confirmed = pendingValue
+        pendingValue = null
+        if (confirmed != null) onConfirm(confirmed)
+        onDismiss()
+    }
+
+    fun done() {
+        val value = prepareValue() ?: return
+        pendingValue = value
+        scope.hideSheetThen(sheetState, ::finishDismiss)
+    }
+
+    ModalBottomSheet(onDismissRequest = ::finishDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -126,9 +137,9 @@ private fun DetailEditSheet(
             if (title != null) {
                 Text(text = title, style = MaterialTheme.typography.titleMedium)
             }
-            content()
+            content(::done)
             Button(
-                onClick = { if (onDone()) scope.hideThen(sheetState, onDismiss) },
+                onClick = ::done,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
@@ -156,17 +167,16 @@ internal fun AmountEditSheet(
     var showError by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
 
-    fun tryConfirm(): Boolean {
-        val parsed = MoneyFormatters.parseMajorToMinor(amountValue.text)
-        if (parsed == null) {
-            showError = true
-            return false
-        }
-        onConfirm(parsed, currency)
-        return true
-    }
-
-    DetailEditSheet(title = "金额", onDismiss = onDismiss, onDone = ::tryConfirm) {
+    DetailEditSheet(
+        title = "金额",
+        onDismiss = onDismiss,
+        prepareValue = {
+            val minor = MoneyFormatters.parseMajorToMinor(amountValue.text)?.takeIf { it > 0L }
+            showError = minor == null
+            minor?.let { it to currency }
+        },
+        onConfirm = { (minor, code) -> onConfirm(minor, code) }
+    ) { done ->
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
@@ -220,14 +230,14 @@ internal fun AmountEditSheet(
                     keyboardType = KeyboardType.Decimal,
                     imeAction = ImeAction.Done
                 ),
+                keyboardActions = KeyboardActions(onDone = { done() }),
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(focusRequester)
             )
         }
+        LaunchedEffect(Unit) { focusRequester.requestFocus() }
     }
-
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
 }
 
 /** 通用单字段文本编辑抽屉（商户、备注）。 */
@@ -248,11 +258,9 @@ internal fun TextEditSheet(
     DetailEditSheet(
         title = title,
         onDismiss = onDismiss,
-        onDone = {
-            onConfirm(value.text.trim())
-            true
-        }
-    ) {
+        prepareValue = { value.text.trim() },
+        onConfirm = onConfirm
+    ) { done ->
         OutlinedTextField(
             value = value,
             onValueChange = { value = it },
@@ -261,13 +269,13 @@ internal fun TextEditSheet(
             minLines = if (singleLine) 1 else 3,
             maxLines = if (singleLine) 1 else 6,
             keyboardOptions = KeyboardOptions(imeAction = if (singleLine) ImeAction.Done else ImeAction.Default),
+            keyboardActions = if (singleLine) KeyboardActions(onDone = { done() }) else KeyboardActions.Default,
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(focusRequester)
         )
+        LaunchedEffect(Unit) { focusRequester.requestFocus() }
     }
-
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
 }
 
 /** 商品明细编辑抽屉：复用 ExpenseItemsEditor，空行在提交时自动过滤。 */
@@ -284,24 +292,24 @@ internal fun ItemsEditSheet(
         mutableStateOf(if (appendEmptyRow || existing.isEmpty()) existing + EditableItemRow() else existing)
     }
 
+    val initialFocusRowId = remember { if (appendEmptyRow) rows.last().id else null }
+
     DetailEditSheet(
         title = null,
         onDismiss = onDismiss,
-        onDone = {
-            onConfirm(rows.mapNotNull { it.toExpenseItemOrNull() })
-            true
-        }
+        prepareValue = { rows.mapNotNull { it.toExpenseItemOrNull() } },
+        onConfirm = onConfirm
     ) {
         Column(
             modifier = Modifier
                 .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState())
-                .animateContentSize(LedgerMotion.sizeChange)
         ) {
             ExpenseItemsEditor(
                 rows = rows,
-                onRowsChange = { rows = it },
-                currency = currency
+                onRowsChange = { update -> rows = update(rows) },
+                currency = currency,
+                initialFocusRowId = initialFocusRowId
             )
         }
     }
@@ -319,7 +327,19 @@ internal fun SingleChoiceSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    var pendingOption by remember { mutableStateOf<String?>(null) }
+    var dismissed by remember { mutableStateOf(false) }
+
+    fun finishDismiss() {
+        if (dismissed) return
+        dismissed = true
+        val chosen = pendingOption
+        pendingOption = null
+        if (chosen != null) onSelect(chosen)
+        onDismiss()
+    }
+
+    ModalBottomSheet(onDismissRequest = ::finishDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -338,8 +358,8 @@ internal fun SingleChoiceSheet(
                         .padding(horizontal = 8.dp)
                         .clip(MaterialTheme.shapes.large)
                         .clickable {
-                            onSelect(option)
-                            scope.hideThen(sheetState, onDismiss)
+                            pendingOption = option
+                            scope.hideSheetThen(sheetState, ::finishDismiss)
                         },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     headlineContent = { Text(option) },
@@ -358,7 +378,7 @@ internal fun SingleChoiceSheet(
     }
 }
 
-/** 时间编辑：MD3 日期对话框 → 时间对话框，确认时间后提交。 */
+/** 日期选定后在时间抽屉确认，同其他字段一样在收起后提交。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DateTimeEditDialogs(
@@ -398,25 +418,26 @@ internal fun DateTimeEditDialogs(
             initialMinute = current.minute,
             is24Hour = true
         )
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text("选择时间") },
-            text = { TimePicker(state = timePickerState) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val newEpoch = chosenDate
-                            .atTime(LocalTime.of(timePickerState.hour, timePickerState.minute))
-                            .atZone(zone)
-                            .toInstant()
-                            .toEpochMilli()
-                        onConfirm(newEpoch)
-                        onDismiss()
-                    }
-                ) { Text("完成") }
+        DetailEditSheet(
+            title = "选择时间",
+            onDismiss = onDismiss,
+            prepareValue = {
+                chosenDate
+                    .atTime(LocalTime.of(timePickerState.hour, timePickerState.minute))
+                    .atZone(zone)
+                    .toInstant()
+                    .toEpochMilli()
             },
-            dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-        )
+            onConfirm = onConfirm
+        ) {
+            TimePicker(
+                state = timePickerState,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+            )
+        }
     }
 }
 
@@ -442,18 +463,22 @@ internal fun CategoryPickerSheet(
     var expandedPrimary by remember { mutableStateOf<String?>(initialPrimary) }
     var committed by remember { mutableStateOf(false) }
 
-    fun commitOnce() {
+    fun finish(primary: String, secondary: String) {
         if (!committed) {
             committed = true
-            onCommit(selectedPrimary, selectedSecondary)
+            onCommit(primary, secondary)
+            onDismiss()
         }
     }
 
+    fun confirmSelection() {
+        val primary = selectedPrimary
+        val secondary = selectedSecondary
+        scope.hideSheetThen(sheetState) { finish(primary, secondary) }
+    }
+
     ModalBottomSheet(
-        onDismissRequest = {
-            commitOnce()
-            onDismiss()
-        },
+        onDismissRequest = { finish(selectedPrimary, selectedSecondary) },
         sheetState = sheetState
     ) {
         Column(
@@ -461,8 +486,7 @@ internal fun CategoryPickerSheet(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(start = 16.dp, end = 16.dp, bottom = 20.dp)
         ) {
             Row(
                 modifier = Modifier
@@ -475,20 +499,19 @@ internal fun CategoryPickerSheet(
                     text = "${type.label}分类",
                     style = MaterialTheme.typography.titleMedium
                 )
-                TextButton(
-                    onClick = {
-                        commitOnce()
-                        scope.hideThen(sheetState, onDismiss)
-                    }
-                ) { Text("完成") }
+                TextButton(onClick = ::confirmSelection) { Text("完成") }
             }
 
             rows.forEach { rowItems ->
-                val expandedInRow = expandedPrimary?.takeIf { it in rowItems }
-                val subs = expandedInRow?.let { CategoryTaxonomy.subcategoriesFor(it, type) }.orEmpty()
+                val expandedInRow = expandedPrimary?.takeIf {
+                    it in rowItems && CategoryTaxonomy.subcategoriesFor(it, type).isNotEmpty()
+                }
+                var lastExpanded by remember(rowItems) { mutableStateOf<String?>(null) }
+                if (expandedInRow != null) SideEffect { lastExpanded = expandedInRow }
+                val renderedPrimary = expandedInRow ?: lastExpanded
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     rowItems.forEach { cat ->
@@ -553,48 +576,57 @@ internal fun CategoryPickerSheet(
                 }
 
                 AnimatedVisibility(
-                    visible = expandedInRow != null && subs.isNotEmpty(),
+                    visible = expandedInRow != null,
                     enter = expandVertically(LedgerMotion.enterSpec()) + fadeIn(LedgerMotion.fadeSpec()),
-                    exit = shrinkVertically(LedgerMotion.exitSpec()) + fadeOut(LedgerMotion.fadeSpec(100))
+                    exit = shrinkVertically(LedgerMotion.exitSpec()) + fadeOut(LedgerMotion.fadeSpec())
                 ) {
-                    val activeP = expandedInRow ?: return@AnimatedVisibility
+                    val primary = renderedPrimary ?: return@AnimatedVisibility
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
                     ) {
-                        FlowRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            subs.forEach { sub ->
-                                val subSelected = selectedPrimary == activeP && selectedSecondary == sub
-                                FilterChip(
-                                    selected = subSelected,
-                                    onClick = {
-                                        selectedPrimary = activeP
-                                        if (subSelected) {
-                                            selectedSecondary = ""
-                                        } else {
-                                            selectedSecondary = sub
-                                            commitOnce()
-                                            scope.hideThen(sheetState, onDismiss)
-                                        }
-                                    },
-                                    leadingIcon = if (subSelected) {
-                                        {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(FilterChipDefaults.IconSize)
-                                            )
-                                        }
-                                    } else null,
-                                    label = { Text(sub) }
-                                )
+                        AnimatedContent(
+                            targetState = primary,
+                            transitionSpec = {
+                                fadeIn(LedgerMotion.fadeSpec()) togetherWith fadeOut(LedgerMotion.fadeSpec()) using
+                                    SizeTransform { _, _ -> LedgerMotion.sizeChange }
+                            },
+                            label = "detailSubcategories"
+                        ) { activeP ->
+                            FlowRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CategoryTaxonomy.subcategoriesFor(activeP, type).forEach { sub ->
+                                    val subSelected = selectedPrimary == activeP && selectedSecondary == sub
+                                    FilterChip(
+                                        selected = subSelected,
+                                        enabled = activeP == expandedInRow,
+                                        onClick = {
+                                            selectedPrimary = activeP
+                                            if (subSelected) {
+                                                selectedSecondary = ""
+                                            } else {
+                                                selectedSecondary = sub
+                                                confirmSelection()
+                                            }
+                                        },
+                                        leadingIcon = if (subSelected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(FilterChipDefaults.IconSize)
+                                                )
+                                            }
+                                        } else null,
+                                        label = { Text(sub) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -628,23 +660,35 @@ internal fun OptionLibraryBottomSheet(
     val customOnly = remember(defaultOptions, customOptions) {
         customOptions.filter { it !in defaultOptions }
     }
+    var pendingChoice by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var dismissed by remember { mutableStateOf(false) }
 
-    fun choose(value: String) {
-        onSelect(value)
-        scope.hideThen(sheetState, onDismiss)
+    fun finishDismiss() {
+        if (dismissed) return
+        dismissed = true
+        val chosen = pendingChoice
+        pendingChoice = null
+        if (chosen != null) {
+            if (chosen.second) onAddCustom(chosen.first)
+            onSelect(chosen.first)
+        }
+        onDismiss()
+    }
+
+    fun choose(value: String, addToLibrary: Boolean = false) {
+        pendingChoice = value to addToLibrary
+        scope.hideSheetThen(sheetState, ::finishDismiss)
     }
 
     fun commitNew() {
         val clean = newOptionText.trim()
         if (clean.isNotBlank()) {
-            onAddCustom(clean)
-            newOptionText = ""
-            choose(clean)
+            choose(clean, addToLibrary = true)
         }
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::finishDismiss,
         sheetState = sheetState
     ) {
         Column(
@@ -719,29 +763,33 @@ internal fun OptionLibraryBottomSheet(
                     ) {
                         customOnly.forEach { opt ->
                             val isSelected = selectedValue == opt
-                            InputChip(
-                                selected = isSelected,
-                                onClick = { choose(opt) },
-                                label = { Text(opt) },
-                                leadingIcon = if (isSelected) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(FilterChipDefaults.IconSize)
-                                        )
-                                    }
-                                } else null,
-                                trailingIcon = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                InputChip(
+                                    selected = isSelected,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    onClick = { choose(opt) },
+                                    label = { Text(opt) },
+                                    leadingIcon = if (isSelected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(FilterChipDefaults.IconSize)
+                                            )
+                                        }
+                                    } else null
+                                )
+                                IconButton(
+                                    onClick = { onRemoveCustom(opt) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
                                         contentDescription = "删除 $opt",
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clickable { onRemoveCustom(opt) }
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
-                            )
+                            }
                         }
                     }
                 }

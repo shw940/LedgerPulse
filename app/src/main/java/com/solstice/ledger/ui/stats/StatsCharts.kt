@@ -9,7 +9,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -46,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -56,7 +56,10 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,11 +70,14 @@ import com.solstice.ledger.domain.analytics.TrendBucket
 import com.solstice.ledger.domain.model.Expense
 import com.solstice.ledger.domain.model.MoneyFormatters
 import com.solstice.ledger.ui.components.pressScaleEffect
+import com.solstice.ledger.ui.components.rememberLedgerHaptics
 import com.solstice.ledger.ui.theme.LedgerMotion
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -177,10 +183,33 @@ private fun rememberAnimatedChartRatios(
 }
 
 @Composable
+private fun DeferredColorText(
+    text: String,
+    style: TextStyle,
+    colorProvider: () -> Color,
+    modifier: Modifier = Modifier,
+    fontWeight: FontWeight? = null,
+    textAlign: TextAlign? = null,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip
+) {
+    Text(
+        text = text,
+        style = style,
+        fontWeight = fontWeight,
+        color = colorProvider(),
+        textAlign = textAlign,
+        maxLines = maxLines,
+        overflow = overflow,
+        modifier = modifier
+    )
+}
+
+@Composable
 internal fun ChartCalloutBanner(
     title: String,
     valueText: String,
-    accentColor: Color,
+    accentColorProvider: () -> Color,
     canDrillDown: Boolean,
     onDrillDown: () -> Unit
 ) {
@@ -202,7 +231,7 @@ internal fun ChartCalloutBanner(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clip(MaterialTheme.shapes.medium)
             .then(clickModifier)
     ) {
@@ -222,7 +251,7 @@ internal fun ChartCalloutBanner(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(accentColor)
+                        .drawBehind { drawRect(accentColorProvider()) }
                 )
                 Text(
                     text = title,
@@ -240,10 +269,10 @@ internal fun ChartCalloutBanner(
                 )
             }
             if (canDrillDown) {
-                Text(
+                DeferredColorText(
                     text = "明细 ›",
                     style = MaterialTheme.typography.labelMedium,
-                    color = accentColor,
+                    colorProvider = accentColorProvider,
                     modifier = Modifier.padding(start = 8.dp)
                 )
             }
@@ -256,7 +285,7 @@ internal fun InteractiveTrendLineChart(
     buckets: List<TrendBucket>,
     selectedIdx: Int?,
     averageMinor: Long,
-    lineColor: Color,
+    lineColorProvider: () -> Color,
     onSelectIndex: (Int) -> Unit,
     onDrillDownIndex: (Int) -> Unit
 ) {
@@ -265,6 +294,41 @@ internal fun InteractiveTrendLineChart(
     val peakIndex = buckets.indexOfFirst { it.amountMinor == maxVal && it.amountMinor > 0L }
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val nodeSurface = MaterialTheme.colorScheme.surfaceContainer
+    val density = LocalDensity.current
+    val haptics = rememberLedgerHaptics()
+
+    val areaPath = remember { Path() }
+    val linePath = remember { Path() }
+    val avgDashEffect = remember(density) {
+        with(density) {
+            PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f)
+        }
+    }
+    val selectedDashEffect = remember(density) {
+        with(density) {
+            PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx()), 0f)
+        }
+    }
+
+    val selectedPosition = remember(buckets) { Animatable(0f) }
+    val hadSelectionRef = remember(buckets) { booleanArrayOf(false) }
+
+    LaunchedEffect(buckets, selectedIdx) {
+        val target = selectedIdx
+        if (target == null || target !in buckets.indices) {
+            hadSelectionRef[0] = false
+            return@LaunchedEffect
+        }
+        if (!hadSelectionRef[0]) {
+            selectedPosition.snapTo(target.toFloat())
+            hadSelectionRef[0] = true
+        } else {
+            selectedPosition.animateTo(
+                targetValue = target.toFloat(),
+                animationSpec = LedgerMotion.indicator
+            )
+        }
+    }
 
     val currentSelectedIdx by rememberUpdatedState(selectedIdx)
     val currentOnSelect by rememberUpdatedState(onSelectIndex)
@@ -297,19 +361,40 @@ internal fun InteractiveTrendLineChart(
                         }
                     }
                 }
-                .pointerInput(buckets) {
-                    detectHorizontalDragGestures { change, _ ->
-                        if (buckets.isEmpty()) return@detectHorizontalDragGestures
+                .pointerInput(buckets, haptics) {
+                    fun indexForX(x: Float): Int {
                         val padX = 12.dp.toPx()
                         val usableWidth = (size.width - padX * 2f).coerceAtLeast(1f)
                         val step = if (buckets.size > 1) usableWidth / (buckets.size - 1) else usableWidth
-                        val idx = ((change.position.x - padX) / step).roundToInt().coerceIn(0, buckets.lastIndex)
-                        currentOnSelect(idx)
+                        return ((x - padX) / step).roundToInt().coerceIn(0, buckets.lastIndex)
+                    }
+                    var lastDragIdx: Int? = null
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            if (buckets.isEmpty()) return@detectHorizontalDragGestures
+                            val idx = indexForX(offset.x)
+                            lastDragIdx = idx
+                            if (idx != currentSelectedIdx) {
+                                haptics.tick()
+                                currentOnSelect(idx)
+                            }
+                        },
+                        onDragEnd = { lastDragIdx = null },
+                        onDragCancel = { lastDragIdx = null }
+                    ) { change, _ ->
+                        if (buckets.isEmpty()) return@detectHorizontalDragGestures
+                        val idx = indexForX(change.position.x)
+                        if (idx != lastDragIdx) {
+                            lastDragIdx = idx
+                            haptics.tick()
+                            currentOnSelect(idx)
+                        }
                     }
                 }
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 if (buckets.isEmpty()) return@Canvas
+                val lineColor = lineColorProvider()
                 val padX = 12.dp.toPx()
                 val padTop = 14.dp.toPx()
                 val padBottom = 10.dp.toPx()
@@ -338,7 +423,7 @@ internal fun InteractiveTrendLineChart(
                         start = Offset(padX, avgY),
                         end = Offset(size.width - padX, avgY),
                         strokeWidth = 1.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                        pathEffect = avgDashEffect
                     )
                 }
 
@@ -349,24 +434,36 @@ internal fun InteractiveTrendLineChart(
                     Offset(x, y)
                 }
 
-                if (selectedIdx != null && selectedIdx in points.indices) {
-                    val selX = points[selectedIdx].x
+                val selectedCenter = if (selectedIdx != null && selectedIdx in points.indices) {
+                    val animPos = selectedPosition.value
+                    val selPos = (if (hadSelectionRef[0]) animPos else selectedIdx.toFloat())
+                        .coerceIn(0f, points.lastIndex.toFloat())
+                    val selX = if (buckets.size == 1) size.width / 2f else padX + selPos * step
+                    val lo = floor(selPos).toInt().coerceIn(0, points.lastIndex)
+                    val hi = ceil(selPos).toInt().coerceIn(0, points.lastIndex)
+                    val frac = (selPos - lo).coerceIn(0f, 1f)
+                    val selY = points[lo].y + (points[hi].y - points[lo].y) * frac
+                    Offset(selX, selY)
+                } else {
+                    null
+                }
+
+                if (selectedCenter != null) {
                     drawLine(
                         color = lineColor.copy(alpha = 0.45f),
-                        start = Offset(selX, padTop),
-                        end = Offset(selX, padTop + usableH),
+                        start = Offset(selectedCenter.x, padTop),
+                        end = Offset(selectedCenter.x, padTop + usableH),
                         strokeWidth = 1.2.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                        pathEffect = selectedDashEffect
                     )
                 }
 
                 if (points.size >= 2) {
-                    val areaPath = Path().apply {
-                        moveTo(points.first().x, padTop + usableH)
-                        points.forEach { p -> lineTo(p.x, p.y) }
-                        lineTo(points.last().x, padTop + usableH)
-                        close()
-                    }
+                    areaPath.reset()
+                    areaPath.moveTo(points.first().x, padTop + usableH)
+                    points.forEach { p -> areaPath.lineTo(p.x, p.y) }
+                    areaPath.lineTo(points.last().x, padTop + usableH)
+                    areaPath.close()
                     drawPath(
                         path = areaPath,
                         brush = Brush.verticalGradient(
@@ -376,11 +473,10 @@ internal fun InteractiveTrendLineChart(
                         )
                     )
 
-                    val linePath = Path().apply {
-                        moveTo(points.first().x, points.first().y)
-                        for (i in 1 until points.size) {
-                            lineTo(points[i].x, points[i].y)
-                        }
+                    linePath.reset()
+                    linePath.moveTo(points.first().x, points.first().y)
+                    for (i in 1 until points.size) {
+                        linePath.lineTo(points[i].x, points[i].y)
                     }
                     drawPath(
                         path = linePath,
@@ -396,13 +492,8 @@ internal fun InteractiveTrendLineChart(
                 val compactMode = buckets.size > 14
                 points.forEachIndexed { idx, pt ->
                     val amount = buckets[idx].amountMinor
-                    val isSelected = idx == selectedIdx
                     val isPeak = idx == peakIndex
-                    if (isSelected) {
-                        drawCircle(color = lineColor.copy(alpha = 0.22f), radius = 9.dp.toPx(), center = pt)
-                        drawCircle(color = lineColor, radius = 5.dp.toPx(), center = pt)
-                        drawCircle(color = nodeSurface, radius = 2.2.dp.toPx(), center = pt)
-                    } else if (isPeak) {
+                    if (isPeak) {
                         drawCircle(color = lineColor, radius = 4.5.dp.toPx(), center = pt)
                         drawCircle(color = nodeSurface, radius = 2.dp.toPx(), center = pt)
                     } else if (amount > 0L) {
@@ -412,6 +503,12 @@ internal fun InteractiveTrendLineChart(
                         drawCircle(color = gridColor, radius = 2.5.dp.toPx(), center = pt)
                         drawCircle(color = nodeSurface, radius = 1.2.dp.toPx(), center = pt)
                     }
+                }
+
+                if (selectedCenter != null) {
+                    drawCircle(color = lineColor.copy(alpha = 0.22f), radius = 9.dp.toPx(), center = selectedCenter)
+                    drawCircle(color = lineColor, radius = 5.dp.toPx(), center = selectedCenter)
+                    drawCircle(color = nodeSurface, radius = 2.2.dp.toPx(), center = selectedCenter)
                 }
             }
         }
@@ -424,12 +521,21 @@ internal fun InteractiveTrendLineChart(
         ) {
             buckets.forEachIndexed { idx, bucket ->
                 if (idx in labelIndices) {
-                    Text(
-                        text = bucket.shortLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (idx == selectedIdx) lineColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
+                    if (idx == selectedIdx) {
+                        DeferredColorText(
+                            text = bucket.shortLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            colorProvider = lineColorProvider,
+                            textAlign = TextAlign.Center
+                        )
+                    } else {
+                        Text(
+                            text = bucket.shortLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
         }
@@ -441,13 +547,26 @@ internal fun InteractiveTrendBarChart(
     buckets: List<TrendBucket>,
     selectedIdx: Int?,
     averageMinor: Long,
-    barColor: Color,
+    barColorProvider: () -> Color,
     onSelectIndex: (Int) -> Unit,
     onDrillDownIndex: (Int) -> Unit
 ) {
     val animatedRatios = rememberAnimatedChartRatios(buckets = buckets, averageMinor = averageMinor)
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val emptyBarColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val density = LocalDensity.current
+    val haptics = rememberLedgerHaptics()
+
+    val avgDashEffect = remember(density) {
+        with(density) {
+            PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f)
+        }
+    }
+    val unselectedAlphaState = animateFloatAsState(
+        targetValue = if (selectedIdx != null) 0.34f else 0.85f,
+        animationSpec = LedgerMotion.fadeSpec(),
+        label = "barUnselectedAlpha"
+    )
 
     val currentSelectedIdx by rememberUpdatedState(selectedIdx)
     val currentOnSelect by rememberUpdatedState(onSelectIndex)
@@ -480,19 +599,41 @@ internal fun InteractiveTrendBarChart(
                         }
                     }
                 }
-                .pointerInput(buckets) {
-                    detectHorizontalDragGestures { change, _ ->
-                        if (buckets.isEmpty()) return@detectHorizontalDragGestures
+                .pointerInput(buckets, haptics) {
+                    fun indexForX(x: Float): Int {
                         val padX = 6.dp.toPx()
                         val usableWidth = (size.width - padX * 2f).coerceAtLeast(1f)
                         val slot = usableWidth / buckets.size
-                        val idx = ((change.position.x - padX) / slot).toInt().coerceIn(0, buckets.lastIndex)
-                        currentOnSelect(idx)
+                        return ((x - padX) / slot).toInt().coerceIn(0, buckets.lastIndex)
+                    }
+                    var lastDragIdx: Int? = null
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            if (buckets.isEmpty()) return@detectHorizontalDragGestures
+                            val idx = indexForX(offset.x)
+                            lastDragIdx = idx
+                            if (idx != currentSelectedIdx) {
+                                haptics.tick()
+                                currentOnSelect(idx)
+                            }
+                        },
+                        onDragEnd = { lastDragIdx = null },
+                        onDragCancel = { lastDragIdx = null }
+                    ) { change, _ ->
+                        if (buckets.isEmpty()) return@detectHorizontalDragGestures
+                        val idx = indexForX(change.position.x)
+                        if (idx != lastDragIdx) {
+                            lastDragIdx = idx
+                            haptics.tick()
+                            currentOnSelect(idx)
+                        }
                     }
                 }
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 if (buckets.isEmpty()) return@Canvas
+                val barColor = barColorProvider()
+                val unselectedAlpha = unselectedAlphaState.value
                 val padX = 6.dp.toPx()
                 val padTop = 12.dp.toPx()
                 val padBottom = 6.dp.toPx()
@@ -517,7 +658,7 @@ internal fun InteractiveTrendBarChart(
                         start = Offset(padX, avgY),
                         end = Offset(size.width - padX, avgY),
                         strokeWidth = 1.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                        pathEffect = avgDashEffect
                     )
                 }
 
@@ -530,10 +671,10 @@ internal fun InteractiveTrendBarChart(
                     if (bucket.amountMinor > 0L || animatedRatio > 0.005f) {
                         val barH = (usableH * animatedRatio).coerceAtLeast(minH)
                         val top = padTop + usableH - barH
-                        val color = when {
-                            isSelected -> barColor
-                            selectedIdx != null -> barColor.copy(alpha = 0.34f)
-                            else -> barColor.copy(alpha = 0.85f)
+                        val color = if (isSelected) {
+                            barColor
+                        } else {
+                            barColor.copy(alpha = unselectedAlpha)
                         }
                         drawRoundRect(
                             color = color,
@@ -561,12 +702,21 @@ internal fun InteractiveTrendBarChart(
         ) {
             buckets.forEachIndexed { idx, bucket ->
                 if (idx in labelIndices) {
-                    Text(
-                        text = bucket.shortLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (idx == selectedIdx) barColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
+                    if (idx == selectedIdx) {
+                        DeferredColorText(
+                            text = bucket.shortLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            colorProvider = barColorProvider,
+                            textAlign = TextAlign.Center
+                        )
+                    } else {
+                        Text(
+                            text = bucket.shortLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
         }
@@ -578,13 +728,14 @@ internal fun MonthCalendarHeatmap(
     days: List<CalendarHeatmapDay>,
     startOffset: Int,
     selectedIdx: Int?,
-    accentColor: Color,
+    accentColorProvider: () -> Color,
     onAccentColor: Color,
     onSelectDay: (Int) -> Unit
 ) {
     val weekHeaders = listOf("一", "二", "三", "四", "五", "六", "日")
     val totalCells = startOffset + days.size
     val rows = (totalCells + 6) / 7
+    val surfaceContainerHigh = MaterialTheme.colorScheme.surfaceContainerHigh
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
@@ -615,18 +766,32 @@ internal fun MonthCalendarHeatmap(
                         Spacer(modifier = Modifier.weight(1f).aspectRatio(1.1f))
                     } else {
                         val isSelected = dayIdx == selectedIdx
-                        val targetBg = when {
-                            day.isFuture && day.amountMinor == 0L -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f)
-                            day.amountMinor == 0L -> MaterialTheme.colorScheme.surfaceContainerHigh
-                            day.intensity >= 0.75f -> accentColor
-                            day.intensity >= 0.45f -> accentColor.copy(alpha = 0.65f)
-                            day.intensity >= 0.22f -> accentColor.copy(alpha = 0.36f)
-                            else -> accentColor.copy(alpha = 0.20f)
+                        val hasSpend = day.amountMinor > 0L
+                        val baseBgColor = if (day.isFuture && !hasSpend) {
+                            surfaceContainerHigh.copy(alpha = 0.45f)
+                        } else {
+                            surfaceContainerHigh
                         }
-                        val bgColor by animateColorAsState(
-                            targetValue = targetBg,
+                        val targetAccentAlpha = when {
+                            !hasSpend -> 0f
+                            day.intensity >= 0.75f -> 1f
+                            day.intensity >= 0.45f -> 0.65f
+                            day.intensity >= 0.22f -> 0.36f
+                            else -> 0.20f
+                        }
+                        val lastSpendAlphaRef = remember { floatArrayOf(if (hasSpend) targetAccentAlpha else 0.20f) }
+                        if (hasSpend) {
+                            lastSpendAlphaRef[0] = targetAccentAlpha
+                        }
+                        val fillFractionState = animateFloatAsState(
+                            targetValue = if (hasSpend) 1f else 0f,
                             animationSpec = LedgerMotion.fadeSpec(),
-                            label = "heatmapCellBg"
+                            label = "heatmapCellFill"
+                        )
+                        val accentAlphaState = animateFloatAsState(
+                            targetValue = lastSpendAlphaRef[0],
+                            animationSpec = LedgerMotion.fadeSpec(),
+                            label = "heatmapCellAlpha"
                         )
                         val borderColor by animateColorAsState(
                             targetValue = if (isSelected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
@@ -634,7 +799,7 @@ internal fun MonthCalendarHeatmap(
                             label = "heatmapCellBorder"
                         )
                         val fgColor = when {
-                            day.amountMinor > 0L && day.intensity >= 0.45f -> onAccentColor
+                            hasSpend && day.intensity >= 0.45f -> onAccentColor
                             day.isFuture -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                             else -> MaterialTheme.colorScheme.onSurface
                         }
@@ -643,7 +808,19 @@ internal fun MonthCalendarHeatmap(
                                 .weight(1f)
                                 .aspectRatio(1.1f)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(bgColor)
+                                .drawBehind {
+                                    val fillFraction = fillFractionState.value
+                                    val color = if (fillFraction <= 0.001f) {
+                                        baseBgColor
+                                    } else {
+                                        lerp(
+                                            baseBgColor,
+                                            accentColorProvider().copy(alpha = accentAlphaState.value),
+                                            fillFraction
+                                        )
+                                    }
+                                    drawRect(color)
+                                }
                                 .border(1.5.dp, borderColor, RoundedCornerShape(8.dp))
                                 .clickable { onSelectDay(dayIdx) },
                             contentAlignment = Alignment.Center
@@ -651,7 +828,7 @@ internal fun MonthCalendarHeatmap(
                             Text(
                                 text = "${day.dayOfMonth}",
                                 style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (day.amountMinor > 0L) FontWeight.Medium else FontWeight.Normal,
+                                fontWeight = if (hasSpend) FontWeight.Medium else FontWeight.Normal,
                                 color = fgColor
                             )
                         }
@@ -673,19 +850,15 @@ internal fun MonthCalendarHeatmap(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.width(6.dp))
-            listOf(
-                MaterialTheme.colorScheme.surfaceContainerHigh,
-                accentColor.copy(alpha = 0.22f),
-                accentColor.copy(alpha = 0.45f),
-                accentColor.copy(alpha = 0.72f),
-                accentColor
-            ).forEach { swatch ->
+            listOf(0f, 0.22f, 0.45f, 0.72f, 1f).forEach { alpha ->
                 Box(
                     modifier = Modifier
                         .padding(horizontal = 2.dp)
                         .size(10.dp)
                         .clip(RoundedCornerShape(3.dp))
-                        .background(swatch)
+                        .drawBehind {
+                            drawRect(if (alpha == 0f) surfaceContainerHigh else accentColorProvider().copy(alpha = alpha))
+                        }
                 )
             }
             Spacer(Modifier.width(6.dp))
@@ -706,7 +879,7 @@ internal fun InteractiveCategoryDonutChart(
     totalCategoryCount: Int,
     currency: String,
     typeLabel: String,
-    amountColor: Color,
+    amountColorProvider: () -> Color,
     onSliceTap: (Int) -> Unit,
     onCenterClick: () -> Unit
 ) {
@@ -851,7 +1024,7 @@ internal fun InteractiveCategoryDonutChart(
         AnimatedContent(
             targetState = activeSlice,
             transitionSpec = {
-                fadeIn(LedgerMotion.fadeSpec()) togetherWith fadeOut(LedgerMotion.fadeSpec(100))
+                fadeIn(LedgerMotion.fadeSpec()) togetherWith fadeOut(LedgerMotion.fadeSpec())
             },
             label = "donutCenter"
         ) { slice ->
@@ -871,11 +1044,11 @@ internal fun InteractiveCategoryDonutChart(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
+                DeferredColorText(
                     text = MoneyFormatters.formatAmount(slice?.amountMinor ?: totalMinor, currency),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Medium,
-                    color = amountColor,
+                    colorProvider = amountColorProvider,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

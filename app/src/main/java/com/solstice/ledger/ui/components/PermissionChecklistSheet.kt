@@ -5,11 +5,15 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -80,11 +84,10 @@ fun PermissionChecklistSheet(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 4.dp),
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
@@ -105,11 +108,17 @@ fun PermissionChecklistSheet(
             )
 
             // Android 13+ 侧载受限设置提示（仅缺少通知使用权时显示）
-            if (!status.notificationListenerGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            AnimatedVisibility(
+                visible = !status.notificationListenerGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+                enter = expandVertically(LedgerMotion.enterSpec()) + fadeIn(LedgerMotion.enterSpec()),
+                exit = shrinkVertically(LedgerMotion.exitSpec()) + fadeOut(LedgerMotion.exitSpec())
+            ) {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 16.dp)
                 ) {
                     Column(
                         modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
@@ -138,23 +147,24 @@ fun PermissionChecklistSheet(
                 }
             }
 
-            if (status.isCoreReady) {
-                Button(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    Text("完成")
-                }
-            } else {
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    Text("稍后开启")
+            AnimatedContent(
+                targetState = status.isCoreReady,
+                modifier = Modifier.padding(top = 16.dp),
+                transitionSpec = {
+                    fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith
+                        fadeOut(LedgerMotion.fadeSpec()) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
+                },
+                label = "permission_sheet_actions"
+            ) { isCoreReady ->
+                val buttonModifier = Modifier.fillMaxWidth().height(48.dp)
+                if (isCoreReady) {
+                    Button(onClick = onDismiss, modifier = buttonModifier) {
+                        Text("完成")
+                    }
+                } else {
+                    TextButton(onClick = onDismiss, modifier = buttonModifier) {
+                        Text("稍后开启")
+                    }
                 }
             }
         }
@@ -188,7 +198,7 @@ fun PermissionChecklistGroup(
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = modifier.fillMaxWidth()
     ) {
-        Column {
+        Column(modifier = Modifier.animateContentSize(LedgerMotion.sizeChange)) {
             PermissionChecklistRow(
                 icon = Icons.Rounded.NotificationsOff,
                 title = "通知使用权",
@@ -316,7 +326,7 @@ fun PermissionStateTrailing(
         targetState = granted,
         transitionSpec = {
             fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith
-                fadeOut(LedgerMotion.fadeSpec()) using SizeTransform(clip = false)
+                fadeOut(LedgerMotion.fadeSpec()) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
         },
         contentAlignment = Alignment.CenterEnd,
         modifier = modifier,

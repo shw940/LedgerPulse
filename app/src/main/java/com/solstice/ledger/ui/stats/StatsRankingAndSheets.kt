@@ -447,7 +447,7 @@ internal fun MerchantRankingListItem(
     stat: MerchantStat,
     currency: String,
     transactionType: TransactionType,
-    progressColor: Color,
+    progressColorProvider: () -> Color,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -517,19 +517,32 @@ internal fun MerchantRankingListItem(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                LinearProgressIndicator(
+                DeferredColorProgressIndicator(
                     progress = { animatedProgress },
+                    colorProvider = progressColorProvider,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(5.dp)
-                        .clip(CircleShape),
-                    color = progressColor,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    gapSize = 0.dp,
-                    drawStopIndicator = {}
+                        .clip(CircleShape)
                 )
             }
         }
+    )
+}
+
+@Composable
+private fun DeferredColorProgressIndicator(
+    progress: () -> Float,
+    colorProvider: () -> Color,
+    modifier: Modifier = Modifier
+) {
+    LinearProgressIndicator(
+        progress = progress,
+        modifier = modifier,
+        color = colorProvider(),
+        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        gapSize = 0.dp,
+        drawStopIndicator = {}
     )
 }
 
