@@ -96,36 +96,36 @@ class BatchImportTest {
         val rawJson = """
             ```json
             {
-              "records": [
+              "v": 1, "records": [
                 {
-                  "status": "VALID",
-                  "transaction_type": "EXPENSE",
-                  "amount_minor": 1890,
+                  "row_ref": 1, "action": "IMPORT", "transaction": {
+                  "tx_type": "EXPENSE",
+                  "amount": "18.90",
                   "currency": "CNY",
                   "merchant": "瑞幸咖啡",
                   "category_primary": "餐饮",
                   "category_secondary": "饮品",
                   "payment_method": "招商银行 *1234",
-                  "occurred_at_text": "2026-12-10 08:45"
+                  "occurred_at": "2026-12-10 08:45"}
                 },
                 {
-                  "status": "VALID",
-                  "transaction_type": "INCOME",
-                  "amount_minor": 3990,
+                  "row_ref": 2, "action": "IMPORT", "transaction": {
+                  "tx_type": "INCOME",
+                  "amount": "39.90",
                   "currency": "CNY",
                   "merchant": "淘宝旗舰店",
                   "category_primary": "退款",
                   "category_secondary": "购物退款",
-                  "occurred_at_text": "2026-12-09"
+                  "occurred_at": "2026-12-09"}
                 },
                 {
-                  "status": "SKIPPED",
-                  "skip_reason": "零钱提现",
-                  "transaction_type": "EXPENSE",
-                  "amount_minor": 50000,
+                  "row_ref": 3, "action": "SKIP",
+                  "skip_reason": "零钱提现", "transaction": {
+                  "tx_type": "EXPENSE",
+                  "amount": 500,
                   "currency": "CNY",
                   "merchant": "零钱提现",
-                  "occurred_at_text": "2026-12-08 20:00"
+                  "occurred_at": "2026-12-08 20:00"}
                 }
               ]
             }
@@ -155,6 +155,44 @@ class BatchImportTest {
         val skipped = result.records[2]
         assertEquals(BatchCandidateStatus.SKIPPED, skipped.status)
         assertEquals("零钱提现", skipped.skipReason)
+    }
+
+    @Test
+    fun `batch JPY and indivisible line totals remain exact and row references are unique`() {
+        val refTime = LocalDateTime.of(2027, 1, 1, 8, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val row = """{"row_ref":1,"action":"IMPORT","transaction":{"amount":"1500","currency":"JPY","occurred_at":"12-31 10:05",
+            "items":[{"name":"果汁","kind":"ITEM","quantity":3,"line_amount":"10.00"},
+            {"name":"服务费","kind":"FEE","quantity":3,"line_amount":"-1.00"},
+            {"name":"折扣","kind":"DISCOUNT","quantity":2,"line_amount":2}]}}"""
+        val json = """{"v":1,"records":[$row,$row]}"""
+        val tx = BatchAiExtractor.parseBatchExtractionJson(json, refTime, "test", expectedRows = 2).records.single()
+        assertEquals(150000L, tx.amountMinor)
+        assertEquals("JP¥1500", MoneyFormatters.formatAmount(tx.amountMinor, tx.currency))
+        assertEquals(listOf(ExpenseItem("果汁 ×3", 1, 1000L), ExpenseItem("服务费", 1, 100L), ExpenseItem("折扣", 1, -200L)), tx.items)
+        assertEquals(LocalDateTime.of(2026, 12, 31, 10, 5).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), tx.occurredAt)
+        assertTrue(runCatching { BatchAiExtractor.parseBatchExtractionJson(json, refTime, "test", expectedRows = 5) }
+            .exceptionOrNull() is RecognitionException)
+    }
+
+    @Test
+    fun `undercovered chunk is retried and exact half coverage is accepted`() = runBlocking {
+        val store = InMemoryLedgerStore()
+        var refs = listOf(1, 1)
+        val extractor = TextBatchExtractor {
+            val rows = refs.joinToString(",") { ref ->
+                """{"row_ref":$ref,"action":"IMPORT","transaction":{"amount":"$ref","merchant":"店$ref"}}"""
+            }
+            BatchAiExtractor.parseBatchExtractionJson("""{"v":1,"records":[$rows]}""", 1000, "test", expectedRows = 6)
+        }
+        val engine = BatchImportEngine(store, extractor)
+        val chunk = BatchChunk.TextChunk(0, "bill.csv", "", "逐行流水", 6, 1, 1)
+        val failed = engine.runChunks(listOf(chunk))
+        assertEquals(chunk, failed.failedChunks.single().chunk)
+        assertTrue(failed.items.isEmpty())
+        refs = listOf(1, 2, 3)
+        val retried = engine.retryFailedChunks(failed.failedChunks, failed.items)
+        assertEquals(3, retried.items.size)
+        assertTrue(retried.failedChunks.isEmpty())
     }
 
     @Test
@@ -410,6 +448,52 @@ class BatchImportTest {
             ExpenseItem(name = "美团红包", quantity = 1, unitPriceMinor = -500L)
         )
         assertEquals("橙C美式(超大杯)", ExpenseItemCodec.formatCompactSummary(singleDrinkPlusCoupon))
+    }
+
+    @Test
+    fun `batch codec handles zero line amounts, negative ITEM normalization, SKIP zero rows, leap day, and small chunk truncation`() {
+        val zone = ZoneId.systemDefault()
+        val ref2026 = LocalDateTime.of(2026, 3, 2, 10, 0).atZone(zone).toInstant().toEpochMilli()
+        val feb29 = com.solstice.ledger.core.model.LedgerTimeFormatters.parseOccurredAtText("02-29 12:00", ref2026, zone)
+        assertEquals(LocalDateTime.of(2024, 2, 29, 12, 0).atZone(zone).toInstant().toEpochMilli(), feb29)
+        val cnTime = com.solstice.ledger.core.model.LedgerTimeFormatters.parseOccurredAt("12月09日21时53分", ref2026, zone)
+        assertTrue(cnTime != null && cnTime.hasTimeOfDay)
+        val dotDate = com.solstice.ledger.core.model.LedgerTimeFormatters.parseOccurredAt("2026.03.01", ref2026, zone)
+        assertTrue(dotDate != null && !dotDate.hasTimeOfDay)
+
+        val json = """
+            {"v":1,"records":[
+              {"row_ref":1,"action":"IMPORT","transaction":{"amount":"20.00","order_total":"","merchant":"茶饮店",
+               "items":[
+                 {"name":"奶茶","kind":"ITEM","quantity":2,"line_amount":"-20.00"},
+                 {"name":"免配送费","kind":"FEE","quantity":1,"line_amount":"¥0.00"},
+                 {"name":"赠品","kind":"ITEM","quantity":1,"line_amount":""},
+                 {"name":"极小额","kind":"DISCOUNT","quantity":1,"line_amount":"0.004"}
+               ]}},
+              {"row_ref":2,"action":"SKIP","skip_reason":"已取消","transaction":{"amount":"0.00","merchant":"测试取消单"}}
+            ]}
+        """.trimIndent()
+        val parsed = BatchAiExtractor.parseBatchExtractionJson(json, ref2026, "test", expectedRows = 2)
+        assertEquals(2, parsed.records.size)
+        val items = parsed.records[0].items
+        assertEquals(listOf(ExpenseItem("奶茶", 2, 1000L), ExpenseItem("免配送费", 1, null), ExpenseItem("赠品", 1, null), ExpenseItem("极小额", 1, null)), items)
+        assertFalse(items[0].isDiscount)
+        assertEquals(BatchCandidateStatus.SKIPPED, parsed.records[1].status)
+        assertEquals(0L, parsed.records[1].amountMinor)
+
+        // 图片模式 (expectedRows == null) 不应因模型重复 row_ref=1 而静默丢弃不同交易
+        val imgDup = """
+            {"v":1,"records":[
+              {"row_ref":1,"action":"IMPORT","transaction":{"amount":"12.00","merchant":"早餐"}},
+              {"row_ref":1,"action":"IMPORT","transaction":{"amount":"25.00","merchant":"午餐"}}
+            ]}
+        """.trimIndent()
+        assertEquals(2, BatchAiExtractor.parseBatchExtractionJson(imgDup, ref2026, "test", expectedRows = null).records.size)
+
+        // 1-4 行小文本分片返空时也必须报错触发重试
+        assertTrue(runCatching {
+            BatchAiExtractor.parseBatchExtractionJson("""{"v":1,"records":[]}""", ref2026, "test", expectedRows = 3)
+        }.exceptionOrNull() is RecognitionException)
     }
 
     /** 在内存中构造符合 OOXML 标准的最小 .xlsx 压缩包供零依赖解析器单测验证 */

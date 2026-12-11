@@ -76,7 +76,7 @@ internal fun BatchItemEditSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var txType by remember(item.uid) { mutableStateOf(item.transactionType) }
     var currency by remember(item.uid) { mutableStateOf(item.currency) }
-    var amountText by remember(item.uid) { mutableStateOf(MoneyFormatters.formatPlainNumber(item.amountMinor)) }
+    var amountText by remember(item.uid) { mutableStateOf(MoneyFormatters.formatPlainNumber(item.amountMinor, item.currency)) }
     var merchant by remember(item.uid) { mutableStateOf(item.merchant) }
     var categoryPrimary by remember(item.uid) { mutableStateOf(item.categoryPrimary) }
     var categorySecondary by remember(item.uid) { mutableStateOf(item.categorySecondary) }

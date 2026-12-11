@@ -1,13 +1,13 @@
 package com.solstice.ledger.feature.entry
 
 import java.math.BigDecimal
-import kotlin.math.roundToLong
+import com.solstice.ledger.core.model.MoneyFormatters
 
 /**
  * 记账页计算器算式求值器（支持 + / - 连续运算与 2 位小数约束）
  */
 internal object LedgerCalculator {
-    fun formatMinor(amountMinor: Long): String = BigDecimal.valueOf(amountMinor, 2).toPlainString()
+    fun formatMinor(amountMinor: Long, currency: String = "CNY"): String = MoneyFormatters.formatPlainNumber(amountMinor, currency)
 
     fun appendDigit(expr: String, digit: Char): String {
         val lastToken = currentOperand(expr)
@@ -44,33 +44,17 @@ internal object LedgerCalculator {
     fun evaluateToMinor(expr: String): Long? {
         if (expr.isBlank()) return null
         val cleaned = expr.trimEnd('+', '-', '.')
-        if (cleaned.isBlank()) return null
+        if (cleaned.isEmpty() || cleaned.any { it !in '0'..'9' && it !in ".+-" }) return null
 
-        var acc = 0.0
-        var sign = 1
-        var numBuf = StringBuilder()
-
-        fun flush() {
-            if (numBuf.isNotEmpty()) {
-                val v = numBuf.toString().toDoubleOrNull() ?: 0.0
-                acc += sign * v
-                numBuf = StringBuilder()
+        var total = BigDecimal.ZERO
+        var start = 0
+        for (i in 1..cleaned.length) {
+            if (i == cleaned.length || cleaned[i] == '+' || cleaned[i] == '-') {
+                total += cleaned.substring(start, i).toBigDecimalOrNull() ?: return null
+                start = i
             }
         }
-
-        for (i in cleaned.indices) {
-            val ch = cleaned[i]
-            if ((ch == '+' || ch == '-') && i > 0) {
-                flush()
-                sign = if (ch == '+') 1 else -1
-            } else {
-                numBuf.append(ch)
-            }
-        }
-        flush()
-
-        val minor = (acc * 100.0).roundToLong()
-        return minor.takeIf { it > 0L }
+        return MoneyFormatters.parseMajorToMinor(total.toPlainString())
     }
 
     private fun currentOperand(expr: String): String {

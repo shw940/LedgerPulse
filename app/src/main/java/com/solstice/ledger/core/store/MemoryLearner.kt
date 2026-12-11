@@ -1,5 +1,6 @@
 package com.solstice.ledger.core.store
 
+import com.solstice.ledger.core.model.CardLast4Extractor
 import com.solstice.ledger.core.model.CategoryTaxonomy
 import com.solstice.ledger.core.model.Expense
 import com.solstice.ledger.core.model.MemoryType
@@ -34,10 +35,8 @@ class MemoryLearner(
         // 若用户把泛化商户名（如「财付通-瑞幸」）改成正式品牌名（如「瑞幸咖啡」），记一条别名
         val oldMerchant = before.merchant.trim()
         if (merchantChanged &&
-            oldMerchant.isNotBlank() &&
             isLearnableMerchant(merchant, after) &&
-            oldMerchant != before.categoryPrimary &&
-            oldMerchant != "未知商户"
+            isLearnableAlias(oldMerchant, canonical = merchant, expense = before)
         ) {
             store.upsertMemory(
                 type = MemoryType.MERCHANT_ALIAS,
@@ -60,7 +59,7 @@ class MemoryLearner(
         if (isLearnableMerchant(canonical, canonicalExpense)) {
             aliasCandidates
                 .map { it.trim() }
-                .filter { it.isNotBlank() && it != canonical && it != "未知商户" && it != canonicalExpense.categoryPrimary }
+                .filter { isLearnableAlias(it, canonical = canonical, expense = canonicalExpense) }
                 .distinct()
                 .forEach { alias ->
                     store.upsertMemory(
@@ -91,21 +90,29 @@ class MemoryLearner(
         if (merchant.isBlank() || merchant == "未知商户") return false
         if (merchant == expense.categoryPrimary) return false
         if (merchant in CategoryTaxonomy.expenseCategories || merchant in CategoryTaxonomy.incomeCategories) return false
-        if (merchant in GENERIC_CHANNELS) return false
+        if (isGenericOrBarePlatform(merchant)) return false
         return true
     }
 
-    companion object {
-        private val GENERIC_CHANNELS = setOf("微信支付", "微信零钱", "支付宝", "支付宝余额", "财付通", "云闪付", "银行卡")
-        private val CARD_LAST4_PATTERN = Regex("""(?:\*|尾号\s*)(\d{4})\b""")
+    private fun isLearnableAlias(alias: String, canonical: String, expense: Expense): Boolean {
+        if (alias.isBlank() || alias == canonical || alias == "未知商户") return false
+        if (alias == expense.categoryPrimary) return false
+        if (alias in CategoryTaxonomy.expenseCategories || alias in CategoryTaxonomy.incomeCategories) return false
+        if (isGenericOrBarePlatform(alias)) return false
+        return true
+    }
 
-        fun extractCardLast4(text: String): String? {
-            CARD_LAST4_PATTERN.find(text)?.let { return it.groupValues[1] }
-            val hasBankHint = text.contains("银行") || text.contains("卡")
-            if (hasBankHint) {
-                Regex("""(\d{4})""").findAll(text).lastOrNull()?.let { return it.groupValues[1] }
-            }
-            return null
-        }
+    private fun isGenericOrBarePlatform(name: String): Boolean =
+        name in GENERIC_CHANNELS || name in BARE_PLATFORMS || name.endsWith("银行")
+
+    companion object {
+        private val GENERIC_CHANNELS = setOf(
+            "微信", "微信支付", "微信零钱", "支付宝", "支付宝余额", "财付通", "云闪付", "银联",
+            "中国银联", "网联", "银行卡", "快捷支付", "网上支付", "银行短信", "短信",
+            "招行", "建行", "工行", "农行", "中行", "交行", "邮储"
+        )
+        private val BARE_PLATFORMS = setOf("美团", "淘宝", "天猫", "京东", "拼多多", "抖音", "微信小程序", "饿了么")
+
+        fun extractCardLast4(text: String): String? = CardLast4Extractor.extract(text)
     }
 }

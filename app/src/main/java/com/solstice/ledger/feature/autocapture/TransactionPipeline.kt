@@ -13,7 +13,8 @@ import com.solstice.ledger.core.model.ExpenseField
 import com.solstice.ledger.core.model.ExpenseItem
 import com.solstice.ledger.core.model.ExpenseItemCodec
 import com.solstice.ledger.core.model.FailedNotificationItem
-import com.solstice.ledger.core.model.MergedExpensePayload
+import com.solstice.ledger.core.ai.RecognitionException
+import com.solstice.ledger.core.ai.TxExtract
 import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.model.PipelineOutcome
 import com.solstice.ledger.core.model.RawNotificationInput
@@ -23,27 +24,19 @@ import com.solstice.ledger.core.store.LedgerStore
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/**
- * 记账核心交易处理管线：
- * - 系统通知通过 DeepSeek Agent 串行处理，在同一互斥锁内完成查库、决策及落库；
- * - 正常识别后仅保存纯结构化凭证，零原文；
- * - AI 联网失败时暂存至 failed_notifications 队列供用户手动点击重新上传，成功后立即物理删除原文；
- * - 主动截图（VLM）不走 MATCH，用户确认后直接作为新账单入账。
- */
 class TransactionPipeline(
     private val store: LedgerStore,
-    private val agent: DeepSeekAccountingAgent,
+    private val decisionEngine: NotificationDecisionEngine,
     private val settingsProvider: () -> AiSettings,
     private val reminderScheduler: ExpenseReminderScheduler = NoOpReminderScheduler,
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     private val deduplicator = NotificationDeduplicator(store)
     private val dedupMutex = Mutex()
-    private val matchMutex = Mutex()
+    private val commitMutex = Mutex()
+    private val preQuery = NotificationPreQuery(store)
+    private val inFlightFailedIds = mutableSetOf<Long>()
 
-    /**
-     * 处理一条实时系统通知。预过滤后串行去重，再由 DeepSeek Agent 在互斥锁内查库、决策及落库。
-     */
     suspend fun processNotification(input: RawNotificationInput): PipelineOutcome {
         val now = clock()
         val settings = settingsProvider()
@@ -62,7 +55,7 @@ class TransactionPipeline(
             return PipelineOutcome.Deduplicated(dedup.reason)
         }
 
-        return runDeepSeekAgentFlow(
+        return processDecision(
             input = input,
             fingerprint = dedup.contentFingerprint,
             failedItemId = null
@@ -75,24 +68,18 @@ class TransactionPipeline(
      * - 若仍然失败，则更新错误信息与重试次数，保留在队列中等待下次重试。
      */
     suspend fun retryFailedNotification(failedItemId: Long): PipelineOutcome {
-        val item = store.getFailedNotificationById(failedItemId)
-            ?: return PipelineOutcome.FilteredOut("失败记录不存在或已被处理")
-
-        val input = RawNotificationInput(
-            packageName = item.packageName,
-            appName = item.appName,
-            notificationKey = item.notificationKey,
-            postTime = item.postTime,
-            title = item.title,
-            body = item.body,
-            sourceType = item.sourceType
-        )
-
-        return runDeepSeekAgentFlow(
-            input = input,
-            fingerprint = item.eventFingerprint,
-            failedItemId = failedItemId
-        )
+        if (!synchronized(inFlightFailedIds) { inFlightFailedIds.add(failedItemId) }) {
+            return PipelineOutcome.FilteredOut("失败记录正在重试")
+        }
+        try {
+            val item = store.getFailedNotificationById(failedItemId)
+                ?: return PipelineOutcome.FilteredOut("失败记录不存在或已被处理")
+            val input = RawNotificationInput(item.packageName, item.appName, item.notificationKey, item.postTime,
+                item.title, item.body, sourceType = item.sourceType)
+            return processDecision(input, item.eventFingerprint, failedItemId)
+        } finally {
+            synchronized(inFlightFailedIds) { inFlightFailedIds.remove(failedItemId) }
+        }
     }
 
     /**
@@ -253,322 +240,211 @@ class TransactionPipeline(
         expenseId
     }
 
-    /**
-     * DeepSeek 自主记账 Agent 端到端闭环（串行加锁防并发竞态 + 本地硬护栏校验落库）：
-     * - 覆盖常规建单、跨应用合并、延迟银行短信（2小时）补卡/差额修正实付、30天退款净额抵扣、内部转账静默忽略与不确定待确认。
-     */
-    private suspend fun runDeepSeekAgentFlow(
-        input: RawNotificationInput,
-        fingerprint: String,
-        failedItemId: Long?
-    ): PipelineOutcome = matchMutex.withLock {
-        val now = clock()
+    private data class Committed(val outcome: PipelineOutcome, val afterCommit: (() -> Unit)? = null)
+
+    private suspend fun processDecision(input: RawNotificationInput, fingerprint: String, failedItemId: Long?): PipelineOutcome {
         val settings = settingsProvider()
-        val appName = AppCatalog.displayNameFor(input.packageName, input.appName)
-        val referenceTime = if (failedItemId != null) input.postTime else now
+        var conflicts = emptySet<Long>()
+        for (attempt in 1..2) {
+            val snapshot = preQuery.captureSnapshot(input, priorityIds = conflicts)
+            val decision = try {
+                decisionEngine.decide(input, snapshot, settings)
+            } catch (e: RecognitionException) {
+                return saveOrUpdateFailed(input, fingerprint, e.message.orEmpty(), failedItemId)
+            }
 
-        val decisionResult = try {
-            agent.decide(input = input, referenceTimeMillis = referenceTime)
-        } catch (e: Exception) {
-            return@withLock saveOrUpdateFailed(input, fingerprint, e.message ?: "DeepSeek Agent 调用失败", failedItemId)
-        }
-
-        val tag = decisionResult.recognizerTag
-        var remindAfterCommit: (() -> Unit)? = null
-        val outcome = commitNotification(failedItemId) {
-            when (val action = decisionResult.action) {
-                is AgentTerminalAction.IgnoreEvent -> {
-                    PipelineOutcome.IgnoredNonExpense(action.reason)
-                }
-
-                is AgentTerminalAction.CreateExpense -> {
-                    val evidence = TransactionEvidence(
-                        expenseId = null,
-                        transactionType = action.transactionType,
-                        sourceType = input.sourceType,
-                        sourceAppPackage = input.packageName,
-                        sourceAppName = appName,
-                        eventFingerprint = fingerprint,
-                        amountMinor = action.amountMinor,
-                        currency = action.currency,
-                        merchant = action.merchant,
-                        categoryPrimary = action.categoryPrimary,
-                        categorySecondary = action.categorySecondary,
-                        items = ExpenseItemCodec.sanitize(action.items),
-                        purchasePlatform = action.purchasePlatform,
-                        fundingAccount = action.paymentMethod,
-                        orderNo = action.orderNo,
-                        occurredAt = action.occurredAtMillis ?: input.postTime,
-                        receivedAt = now,
-                        matchStatus = EvidenceMatchStatus.CREATED_NEW,
-                        recognizerTag = tag
-                    )
-                    createNewExpenseWithEvidence(
-                        evidence = evidence,
-                        reason = action.reason,
-                        now = now,
-                        settings = settings,
-                        initialNote = action.note
-                    )
-                }
-
-                is AgentTerminalAction.MergeIntoExpense -> {
-                    val target = store.getExpenseById(action.targetExpenseId)
-                    if (target == null || target.isRefunded) {
-                        // 目标账单不存在或已冲销时降级为待确认，避免丢失凭证
-                        val fallbackAmount = action.correctedAmountMinor ?: 1L
-                        val evidenceId = store.insertEvidence(
-                            TransactionEvidence(
-                                expenseId = null,
-                                transactionType = TransactionType.EXPENSE,
-                                sourceType = input.sourceType,
-                                sourceAppPackage = input.packageName,
-                                sourceAppName = appName,
-                                eventFingerprint = fingerprint,
-                                amountMinor = fallbackAmount,
-                                currency = "CNY",
-                                merchant = action.merchant.ifBlank { appName },
-                                categoryPrimary = action.categoryPrimary.ifBlank { "其他" },
-                                categorySecondary = action.categorySecondary,
-                                items = ExpenseItemCodec.sanitize(action.items),
-                                purchasePlatform = action.purchasePlatform,
-                                fundingAccount = action.paymentMethod,
-                                orderNo = action.orderNo,
-                                occurredAt = input.postTime,
-                                receivedAt = now,
-                                matchStatus = EvidenceMatchStatus.PENDING_REVIEW,
-                                aiReason = "目标合并账单已不存在，请确认处理",
-                                recognizerTag = tag
-                            )
-                        )
-                        return@commitNotification PipelineOutcome.PendingReview(evidenceId, emptyList(), "目标账单已不存在")
+            val committed = commitMutex.withLock {
+                store.runInTransaction {
+                    if (attempt == 1) {
+                        conflicts = newConflicts(input, snapshot, decision.action)
+                        if (conflicts.isNotEmpty()) return@runInTransaction null
                     }
-
-                    val mergedPayload = MergedExpensePayload(
-                        merchant = action.merchant,
-                        categoryPrimary = action.categoryPrimary,
-                        categorySecondary = action.categorySecondary,
-                        items = ExpenseItemCodec.sanitize(action.items),
-                        purchasePlatform = action.purchasePlatform,
-                        paymentChannel = target.paymentChannel,
-                        fundingAccount = action.paymentMethod,
-                        orderNo = action.orderNo,
-                        occurredAt = input.postTime
-                    )
-                    var updated = ExpenseFieldReconciler.applyAiMergedExpense(
-                        target = target,
-                        merged = mergedPayload,
-                        nowMillis = now
-                    )
-
-                    // 本地护栏：仅在用户未手动锁定金额且实付差额有效时，才允许以银行/支付实扣修正金额
-                    var amountCorrected = false
-                    val correctedMinor = action.correctedAmountMinor
-                    if (correctedMinor != null &&
-                        correctedMinor > 0L &&
-                        correctedMinor != target.amountMinor &&
-                        ExpenseField.AMOUNT !in target.userLockedFields
-                    ) {
-                        amountCorrected = true
-                        val oldStr = MoneyFormatters.formatAmount(target.amountMinor, target.currency)
-                        val newStr = MoneyFormatters.formatAmount(correctedMinor, target.currency)
-                        val deltaNote = action.amountCorrectionReason.ifBlank { "实付修正（原订单 $oldStr）" }
-                        val mergedNote = appendNote(updated.note, "$deltaNote：$oldStr → $newStr")
-                        updated = updated.copy(
-                            amountMinor = correctedMinor,
-                            note = if (ExpenseField.NOTE in target.userLockedFields) updated.note else mergedNote
-                        )
-                    } else if (action.noteAppend.isNotBlank() && ExpenseField.NOTE !in target.userLockedFields) {
-                        updated = updated.copy(note = appendNote(updated.note, action.noteAppend))
+                    if (failedItemId != null && store.getFailedNotificationById(failedItemId) == null) {
+                        return@runInTransaction Committed(PipelineOutcome.FilteredOut("失败记录不存在或已被处理"))
                     }
-
-                    store.updateExpense(updated)
-                    val evidenceId = store.insertEvidence(
-                        TransactionEvidence(
-                            expenseId = target.id,
-                            transactionType = target.transactionType,
-                            sourceType = input.sourceType,
-                            sourceAppPackage = input.packageName,
-                            sourceAppName = appName,
-                            eventFingerprint = fingerprint,
-                            amountMinor = updated.amountMinor,
-                            currency = target.currency,
-                            merchant = action.merchant.ifBlank { target.merchant },
-                            categoryPrimary = updated.categoryPrimary,
-                            categorySecondary = updated.categorySecondary,
-                            items = ExpenseItemCodec.sanitize(action.items),
-                            purchasePlatform = action.purchasePlatform,
-                            fundingAccount = action.paymentMethod,
-                            orderNo = action.orderNo,
-                            occurredAt = input.postTime,
-                            receivedAt = now,
-                            matchStatus = EvidenceMatchStatus.MATCHED,
-                            aiReason = action.reason,
-                            recognizerTag = tag
-                        )
-                    )
-
-                    // 分级克制提醒：修正了实付金额 -> 立即提醒 1 次；在 2 分钟合并窗内 -> 窗口到期提醒 1 次；超窗仅补卡号 -> 静默
-                    if (amountCorrected) {
-                        val newStr = MoneyFormatters.formatAmount(updated.amountMinor, updated.currency)
-                        val oldStr = MoneyFormatters.formatAmount(target.amountMinor, target.currency)
-                        remindAfterCommit = {
-                            reminderScheduler.notifyImmediateUpdate(
-                                expenseId = target.id,
-                                title = "已修正实付：${updated.merchant} $newStr",
-                                detail = "原订单 $oldStr · ${action.amountCorrectionReason.ifBlank { "已按实扣金额更新" }}"
-                            )
-                        }
-                    } else if (now <= updated.matchWindowExpiresAt && !updated.editedByUser && !updated.reminderHandled) {
-                        val remainingDelay = (updated.matchWindowExpiresAt - now).coerceAtLeast(1_000L)
-                        remindAfterCommit = { reminderScheduler.scheduleReminder(target.id, remainingDelay) }
-                    }
-
-                    PipelineOutcome.MatchedExisting(target.id, evidenceId, action.reason)
-                }
-
-                is AgentTerminalAction.ApplyRefund -> {
-                    val target = action.targetExpenseId?.let { store.getExpenseById(it) }
-                    if (target != null && !target.isRefunded && target.transactionType == TransactionType.EXPENSE) {
-                        val refundMinor = action.refundAmountMinor
-                        val isFullReversal = refundMinor >= target.amountMinor
-                        val origStr = MoneyFormatters.formatAmount(target.amountMinor, target.currency)
-                        val refundStr = MoneyFormatters.formatAmount(refundMinor, target.currency)
-
-                        val updated = if (isFullReversal) {
-                            target.copy(
-                                isRefunded = true,
-                                refundedAmountMinor = target.refundedAmountMinor + target.amountMinor,
-                                note = appendNote(target.note, "已全额退款冲销（原实付 $origStr）"),
-                                updatedAt = now,
-                                reminderHandled = true
-                            )
-                        } else {
-                            val netMinor = (target.amountMinor - refundMinor).coerceAtLeast(1L)
-                            target.copy(
-                                amountMinor = netMinor,
-                                refundedAmountMinor = target.refundedAmountMinor + refundMinor,
-                                note = appendNote(target.note, "已部分退款 $refundStr（原实付 $origStr）"),
-                                updatedAt = now
-                            )
-                        }
-
-                        store.updateExpense(updated)
-                        val evidenceId = store.insertEvidence(
-                            TransactionEvidence(
-                                expenseId = target.id,
-                                transactionType = TransactionType.INCOME,
-                                sourceType = input.sourceType,
-                                sourceAppPackage = input.packageName,
-                                sourceAppName = appName,
-                                eventFingerprint = fingerprint,
-                                amountMinor = refundMinor,
-                                currency = action.currency,
-                                merchant = action.merchant.ifBlank { target.merchant },
-                                categoryPrimary = "退款",
-                                categorySecondary = "",
-                                fundingAccount = action.paymentMethod,
-                                orderNo = action.orderNo,
-                                occurredAt = input.postTime,
-                                receivedAt = now,
-                                matchStatus = EvidenceMatchStatus.MATCHED,
-                                aiReason = action.reason,
-                                recognizerTag = tag
-                            )
-                        )
-                        // 退款冲销/抵扣后立即提醒 1 次方便核对
-                        val notifTitle = if (isFullReversal) {
-                            "已全额冲销：${updated.merchant} $refundStr"
-                        } else {
-                            val netStr = MoneyFormatters.formatAmount(updated.amountMinor, updated.currency)
-                            "已抵扣部分退款：${updated.merchant} 现净额 $netStr"
-                        }
-                        remindAfterCommit = {
-                            reminderScheduler.cancelReminder(target.id)
-                            reminderScheduler.notifyImmediateUpdate(
-                                expenseId = target.id,
-                                title = notifTitle,
-                                detail = action.reason
-                            )
-                        }
-                        PipelineOutcome.RefundApplied(target.id, evidenceId, isFullReversal, action.reason)
-                    } else {
-                        // 30 天内查无原单 -> 降级记为一笔「退款」收入
-                        val evidence = TransactionEvidence(
-                            expenseId = null,
-                            transactionType = TransactionType.INCOME,
-                            sourceType = input.sourceType,
-                            sourceAppPackage = input.packageName,
-                            sourceAppName = appName,
-                            eventFingerprint = fingerprint,
-                            amountMinor = action.refundAmountMinor,
-                            currency = action.currency,
-                            merchant = action.merchant.ifBlank { appName },
-                            categoryPrimary = "退款",
-                            categorySecondary = "购物退款",
-                            fundingAccount = action.paymentMethod,
-                            orderNo = action.orderNo,
-                            occurredAt = input.postTime,
-                            receivedAt = now,
-                            matchStatus = EvidenceMatchStatus.CREATED_NEW,
-                            recognizerTag = tag
-                        )
-                        val created = createNewExpenseWithEvidence(
-                            evidence = evidence,
-                            reason = "未找到对应原单，已记为退款收入",
-                            now = now,
-                            settings = settings,
-                            initialNote = action.reason
-                        )
-                        val refundStr = MoneyFormatters.formatAmount(action.refundAmountMinor, action.currency)
-                        remindAfterCommit = {
-                            reminderScheduler.notifyImmediateUpdate(
-                                expenseId = created.expenseId,
-                                title = "已记录退款收入：${evidence.merchant} +$refundStr",
-                                detail = "近 30 天未找到匹配原消费账单"
-                            )
-                        }
-                        PipelineOutcome.RefundApplied(created.expenseId, created.evidenceId, false, "已降级记为退款收入")
-                    }
-                }
-
-                is AgentTerminalAction.DeferToUser -> {
-                    val validCandidateIds = if (action.candidateExpenseIds.isNotEmpty()) {
-                        store.getExpensesByIds(action.candidateExpenseIds).filter { !it.isRefunded }.map { it.id }
-                    } else emptyList()
-                    val evidenceId = store.insertEvidence(
-                        TransactionEvidence(
-                            expenseId = null,
-                            transactionType = action.transactionType,
-                            sourceType = input.sourceType,
-                            sourceAppPackage = input.packageName,
-                            sourceAppName = appName,
-                            eventFingerprint = fingerprint,
-                            amountMinor = action.suggestedAmountMinor,
-                            currency = action.currency,
-                            merchant = action.merchant.ifBlank { appName },
-                            categoryPrimary = action.categoryPrimary,
-                            categorySecondary = action.categorySecondary,
-                            items = ExpenseItemCodec.sanitize(action.items),
-                            purchasePlatform = action.purchasePlatform,
-                            fundingAccount = action.paymentMethod,
-                            orderNo = action.orderNo,
-                            occurredAt = input.postTime,
-                            receivedAt = now,
-                            matchStatus = EvidenceMatchStatus.PENDING_REVIEW,
-                            candidateExpenseIds = validCandidateIds,
-                            aiReason = action.reason,
-                            recognizerTag = tag
-                        )
-                    )
-                    PipelineOutcome.PendingReview(evidenceId, validCandidateIds, action.reason)
+                    val result = applyDecision(input, fingerprint, decision, settings)
+                    if (failedItemId != null) store.deleteFailedNotification(failedItemId)
+                    result
                 }
             }
+            if (committed != null) {
+                committed.afterCommit?.invoke()
+                return committed.outcome
+            }
         }
-        remindAfterCommit?.invoke()
-        outcome
+        error("通知决策超过复查次数")
     }
 
+    private suspend fun newConflicts(
+        input: RawNotificationInput, snapshot: NotificationContextSnapshot, action: NotificationAction
+    ): Set<Long> {
+        val tx = when (action) {
+            is NotificationAction.Create -> action.extracted
+            is NotificationAction.Refund -> if (action.targetExpenseId == null) action.extracted else return emptySet()
+            else -> return emptySet()
+        }
+        val amount = tx.requireAmount()
+        val other = tx.orderTotalMinor ?: amount
+        val low = minOf(amount, other)
+        val max = maxOf(amount, other)
+        val high = if (max > Long.MAX_VALUE / 2) Long.MAX_VALUE else max * 2
+        val compatible = preQuery.recentExpenses(snapshot.referenceTimeMillis).filter {
+            it.id !in snapshot.seenExpenseIds && it.currency == tx.currency &&
+                (it.transactionType == tx.transactionType || action is NotificationAction.Refund && it.transactionType == TransactionType.EXPENSE)
+        }
+        if (compatible.isEmpty()) return emptySet()
+        val sources = store.getEvidencesForExpenses(compatible.map { it.id })
+        return compatible.filter { expense ->
+            val evidence = sources[expense.id].orEmpty()
+            if (action is NotificationAction.Refund && expense.transactionType == TransactionType.EXPENSE) {
+                sameOrder(tx.orderNo, expense, evidence) || expense.amountMinor >= amount
+            } else {
+                sameOrder(tx.orderNo, expense, evidence) ||
+                    (expense.amountMinor in (low / 2 + low % 2)..high && evidence.none { it.sourceAppPackage == input.packageName })
+            }
+        }.map { it.id }.toSet()
+    }
+
+    private fun sameOrder(order: String, expense: Expense, evidence: List<TransactionEvidence>) =
+        order.isNotBlank() && (order == expense.orderNo || evidence.any { it.orderNo == order })
+
+    private suspend fun applyDecision(
+        input: RawNotificationInput, fingerprint: String, decision: NotificationDecisionResult, settings: AiSettings
+    ): Committed {
+        val action = decision.action
+        val now = clock()
+        fun incomingEvidence(): TransactionEvidence {
+            val raw = checkNotNull(decision.rawExtract)
+            return TransactionEvidence(
+                transactionType = raw.transactionType, sourceType = input.sourceType, sourceAppPackage = input.packageName,
+                sourceAppName = AppCatalog.displayNameFor(input.packageName, input.appName), eventFingerprint = fingerprint,
+                amountMinor = raw.requireAmount(), currency = raw.currency, merchant = raw.merchant,
+                categoryPrimary = raw.categoryPrimaryRaw, categorySecondary = raw.categorySecondaryRaw, items = raw.items,
+                purchasePlatform = raw.purchasePlatform, fundingAccount = raw.paymentMethod, orderNo = raw.orderNo,
+                occurredAt = if (raw.occurredAtMillis != null && raw.occurredAtHasTime) raw.occurredAtMillis else input.postTime,
+                receivedAt = now, matchStatus = EvidenceMatchStatus.MATCHED,
+                aiReason = action.reason, recognizerTag = decision.recognizerTag
+            )
+        }
+        return when (action) {
+            is NotificationAction.Ignore -> Committed(PipelineOutcome.IgnoredNonExpense(action.reason))
+            is NotificationAction.Create -> {
+                val evidence = incomingEvidence()
+                Committed(createNewExpenseWithEvidence(evidence.withFields(action.extracted), action.reason, now, settings,
+                    action.extracted.note, rawEvidence = evidence))
+            }
+            is NotificationAction.Merge -> merge(action, incomingEvidence(), input.postTime)
+            is NotificationAction.Refund -> refund(action, incomingEvidence(), settings)
+            is NotificationAction.Defer -> {
+                val ids = store.getExpensesByIds(action.candidateExpenseIds).filterNot { it.isRefunded }.map { it.id }
+                pending(incomingEvidence().withFields(action.extracted), ids, action.reason)
+            }
+        }
+    }
+
+    private fun TransactionEvidence.withFields(tx: TxExtract) = copy(
+        merchant = tx.merchant, fundingAccount = tx.paymentMethod, transactionType = tx.transactionType,
+        categoryPrimary = tx.categoryPrimaryRaw, categorySecondary = tx.categorySecondaryRaw
+    )
+
+    private suspend fun pending(evidence: TransactionEvidence, ids: List<Long>, reason: String): Committed {
+        val id = store.insertEvidence(evidence.copy(matchStatus = EvidenceMatchStatus.PENDING_REVIEW,
+            candidateExpenseIds = ids, aiReason = reason))
+        return Committed(PipelineOutcome.PendingReview(id, ids, reason))
+    }
+
+    private suspend fun merge(action: NotificationAction.Merge, evidence: TransactionEvidence, postTime: Long): Committed {
+        val target = store.getExpenseById(action.targetExpenseId)
+        if (target == null || target.isRefunded) return pending(evidence, emptyList(), "目标已删除或冲销")
+        val sources = store.getEvidencesForExpense(target.id)
+        val sameOrder = sameOrder(evidence.orderNo, target, sources)
+        val amount = evidence.amountMinor
+        val blocked = when {
+            target.transactionType != evidence.transactionType -> "收支类型不同"
+            target.currency != evidence.currency -> "币种不同"
+            !sameOrder && sources.any { it.sourceAppPackage == evidence.sourceAppPackage } -> "同源交易缺少相同订单号"
+            !sameOrder && kotlin.math.abs(postTime - target.occurredAt) > NotificationPreQuery.RECENT_WINDOW -> "交易超出关联时间窗"
+            amount != target.amountMinor && (
+                !action.isDiscountSettlement ||
+                    amount > target.amountMinor ||
+                    target.transactionType != TransactionType.EXPENSE ||
+                    target.refundedAmountMinor > 0L
+                ) -> "实付差额不符合立减条件"
+            else -> null
+        }
+        if (blocked != null) return pending(evidence, listOf(target.id), blocked)
+        val now = evidence.receivedAt
+        var updated = ExpenseFieldReconciler.mergeEvidenceIntoExpense(target, evidence.withFields(action.extracted), now)
+        val corrected = amount < target.amountMinor && ExpenseField.AMOUNT !in target.userLockedFields
+        val oldAmount = MoneyFormatters.formatAmount(target.amountMinor, target.currency)
+        val newAmount = MoneyFormatters.formatAmount(amount, evidence.currency)
+        val adjustment = if (corrected) "${action.discountNote.ifBlank { "立减实付" }}：$oldAmount → $newAmount" else ""
+        if (corrected) updated = updated.copy(amountMinor = amount)
+        if (ExpenseField.NOTE !in target.userLockedFields) {
+            updated = updated.copy(note = appendNote(appendNote(updated.note, action.extracted.note), adjustment))
+        }
+        store.updateExpense(updated)
+        val id = store.insertEvidence(evidence.copy(expenseId = target.id,
+            aiReason = appendNote(action.reason, adjustment)))
+        return Committed(PipelineOutcome.MatchedExisting(target.id, id, action.reason)) {
+            if (corrected) {
+                reminderScheduler.notifyImmediateUpdate(target.id, "已修正实付：${updated.merchant} $newAmount", adjustment)
+            } else if (now <= updated.matchWindowExpiresAt && !updated.editedByUser && !updated.reminderHandled) {
+                reminderScheduler.scheduleReminder(target.id, (updated.matchWindowExpiresAt - now).coerceAtLeast(1_000L))
+            }
+        }
+    }
+
+    private suspend fun refund(action: NotificationAction.Refund, raw: TransactionEvidence, settings: AiSettings): Committed {
+        val evidence = raw.copy(transactionType = TransactionType.INCOME, categoryPrimary = "退款", categorySecondary = "购物退款")
+        val amount = evidence.amountMinor
+        val now = evidence.receivedAt
+        val targetId = action.targetExpenseId
+        val formatted = MoneyFormatters.formatAmount(amount, evidence.currency)
+        if (targetId == null) {
+            val created = createNewExpenseWithEvidence(evidence.copy(merchant = action.extracted.merchant,
+                fundingAccount = action.extracted.paymentMethod), "未找到对应原单，已记为退款收入", now, settings,
+                action.reason, rawEvidence = evidence)
+            return Committed(PipelineOutcome.RefundApplied(created.expenseId, created.evidenceId, false, "已记为退款收入")) {
+                reminderScheduler.notifyImmediateUpdate(created.expenseId, "已记录退款收入：$formatted", action.reason)
+            }
+        }
+        val target = store.getExpenseById(targetId)
+            ?: return pending(evidence, emptyList(), "退款目标已删除或已合并")
+        if (target.isRefunded) return Committed(PipelineOutcome.IgnoredNonExpense("原消费账单已全额冲销"))
+        if (target.transactionType != TransactionType.EXPENSE || target.currency != evidence.currency) {
+            return pending(evidence, listOf(target.id), "退款币种或目标收支类型不符")
+        }
+        val duplicate = store.getEvidencesForExpense(target.id).any { existing ->
+            if (existing.transactionType != TransactionType.INCOME || existing.categoryPrimary != "退款" ||
+                existing.amountMinor != amount || existing.currency != evidence.currency
+            ) return@any false
+            if (existing.orderNo.isNotBlank() && evidence.orderNo.isNotBlank()) {
+                return@any existing.orderNo == evidence.orderNo
+            }
+            val eventDelta = kotlin.math.abs(existing.occurredAt - evidence.occurredAt)
+            if (existing.sourceAppPackage == evidence.sourceAppPackage) {
+                eventDelta <= 600_000L
+            } else {
+                eventDelta <= NotificationPreQuery.RECENT_WINDOW
+            }
+        }
+        if (duplicate) return Committed(PipelineOutcome.IgnoredNonExpense("已有同额退款凭证"))
+        if (amount > target.amountMinor) return pending(evidence, listOf(target.id), "退款超过当前实付金额")
+        val full = amount == target.amountMinor
+        val description = if (full) "已全额退款冲销 $formatted" else "已部分退款 $formatted"
+        store.updateExpense(target.copy(
+            amountMinor = if (full) target.amountMinor else target.amountMinor - amount,
+            isRefunded = full, refundedAmountMinor = target.refundedAmountMinor + amount,
+            note = if (ExpenseField.NOTE in target.userLockedFields) target.note else appendNote(target.note, description),
+            updatedAt = now, reminderHandled = full || target.reminderHandled
+        ))
+        val id = store.insertEvidence(evidence.copy(expenseId = target.id))
+        return Committed(PipelineOutcome.RefundApplied(target.id, id, full, action.reason)) {
+            reminderScheduler.cancelReminder(target.id)
+            reminderScheduler.notifyImmediateUpdate(target.id, "${target.merchant} · $description", action.reason)
+        }
+    }
     private fun appendNote(existing: String, addition: String): String {
         val a = existing.trim()
         val b = addition.trim()
@@ -578,22 +454,23 @@ class TransactionPipeline(
         return "$a；$b"
     }
 
-    // 在 commitNotification 事务中同时写入新账单及其首条凭证。
     private suspend fun createNewExpenseWithEvidence(
         evidence: TransactionEvidence,
         reason: String,
         now: Long,
         settings: AiSettings,
-        initialNote: String = ""
+        initialNote: String = "",
+        rawEvidence: TransactionEvidence = evidence
     ): PipelineOutcome.CreatedNew {
+        val category = CategoryTaxonomy.normalize(evidence.categoryPrimary, evidence.categorySecondary, evidence.transactionType)
         val expenseId = store.insertExpense(
             Expense(
                 transactionType = evidence.transactionType,
                 amountMinor = evidence.amountMinor,
                 currency = evidence.currency,
                 merchant = evidence.merchant.ifBlank { evidence.sourceAppName.ifBlank { evidence.categoryPrimary.ifBlank { "未知商户" } } },
-                categoryPrimary = evidence.categoryPrimary.ifBlank { "其他" },
-                categorySecondary = evidence.categorySecondary,
+                categoryPrimary = category.first,
+                categorySecondary = category.second,
                 items = evidence.items,
                 purchasePlatform = evidence.purchasePlatform,
                 paymentChannel = evidence.paymentChannel,
@@ -610,7 +487,7 @@ class TransactionPipeline(
         )
 
         val evidenceId = store.insertEvidence(
-            evidence.copy(
+            rawEvidence.copy(
                 expenseId = expenseId,
                 matchStatus = EvidenceMatchStatus.CREATED_NEW,
                 aiReason = reason
@@ -621,27 +498,15 @@ class TransactionPipeline(
         return PipelineOutcome.CreatedNew(expenseId, evidenceId)
     }
 
-    // 重试的存在性检查、账单/凭证写入和失败项清理共享一次提交。网络请求在调用前完成。
-    private suspend fun commitNotification(
-        failedItemId: Long?,
-        write: suspend (FailedNotificationItem?) -> PipelineOutcome
-    ): PipelineOutcome = store.runInTransaction {
-        val failedItem = failedItemId?.let {
-            store.getFailedNotificationById(it) ?: return@runInTransaction PipelineOutcome.FilteredOut("失败记录不存在或已被处理")
-        }
-        val outcome = write(failedItem)
-        if (failedItem != null && outcome !is PipelineOutcome.FailedQueued) {
-            store.deleteFailedNotification(failedItem.id)
-        }
-        outcome
-    }
-
     private suspend fun saveOrUpdateFailed(
         input: RawNotificationInput,
         fingerprint: String,
         errorMessage: String,
         failedItemId: Long?
-    ): PipelineOutcome = commitNotification(failedItemId) { existingFailedItem ->
+    ): PipelineOutcome = store.runInTransaction {
+        val existingFailedItem = failedItemId?.let {
+            store.getFailedNotificationById(it) ?: return@runInTransaction PipelineOutcome.FilteredOut("失败记录不存在或已被处理")
+        }
         val now = clock()
         val id = if (existingFailedItem != null) {
             store.updateFailedNotification(

@@ -132,8 +132,10 @@ internal class CaptureDraftViewModel private constructor(
                     check(images.isNotEmpty()) { "无法读取所选图片" }
                     recognizeScreenshots(images)
                 }
-                if (!extracted.isExpense || extracted.amountMinor <= 0L) {
-                    setBanner(RecognizeBannerTone.ERROR, extracted.ignoreReason.ifBlank { "未识别到有效收支记录" })
+                if (extracted.isAmbiguous || !extracted.isExpense) {
+                    setBanner(RecognizeBannerTone.ERROR, extracted.ignoreReason.ifBlank {
+                        if (extracted.isAmbiguous) "检测到多笔不同订单，请分开选图识别" else "未识别到有效收支记录"
+                    })
                     return@launch
                 }
 
@@ -157,7 +159,7 @@ internal class CaptureDraftViewModel private constructor(
                     recognizerTag = extracted.recognizerTag
                 )
                 mutableState.update {
-                    it.withDraft(draft, LedgerCalculator.formatMinor(draft.amountMinor)).copy(
+                    it.withDraft(draft, LedgerCalculator.formatMinor(draft.amountMinor, draft.currency)).copy(
                         bannerState = RecognizeBannerState(
                             RecognizeBannerTone.SUCCESS, "已识别${draft.transactionType.label}，点下一步确认保存"
                         )
@@ -210,7 +212,7 @@ internal class CaptureDraftViewModel private constructor(
             val expression = if (updated.amountMinor == state.pendingDraft?.amountMinor) {
                 state.expression
             } else {
-                LedgerCalculator.formatMinor(updated.amountMinor)
+                LedgerCalculator.formatMinor(updated.amountMinor, updated.currency)
             }
             state.withDraft(updated, expression)
         }

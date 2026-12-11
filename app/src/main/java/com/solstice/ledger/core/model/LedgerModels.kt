@@ -210,7 +210,7 @@ data class ExtractedTransaction(
     val amountMinor: Long = 0L,
     val currency: String = "CNY",
     val merchant: String = "",
-    val categoryPrimary: String = "其他",
+    val categoryPrimary: String = "",
     val categorySecondary: String = "",
     val items: List<ExpenseItem> = emptyList(),
     val purchasePlatform: String = "",
@@ -218,22 +218,8 @@ data class ExtractedTransaction(
     val fundingAccount: String = "",
     val orderNo: String = "",
     val occurredAt: Long? = null,
-    val recognizerTag: String = "AI"
-)
-
-/**
- * AI 返回的合并补全后的账单字段快照
- */
-data class MergedExpensePayload(
-    val merchant: String,
-    val categoryPrimary: String,
-    val categorySecondary: String,
-    val items: List<ExpenseItem>,
-    val purchasePlatform: String = "",
-    val paymentChannel: String,
-    val fundingAccount: String,
-    val orderNo: String,
-    val occurredAt: Long
+    val recognizerTag: String = "AI",
+    val isAmbiguous: Boolean = false
 )
 
 /**

@@ -4,7 +4,9 @@ import com.solstice.ledger.core.ai.ExpenseAiAssistImpl
 import com.solstice.ledger.core.ai.ImagePayload
 import com.solstice.ledger.core.ai.OpenAiCompatibleClient
 import com.solstice.ledger.core.ai.RecognitionException
-import com.solstice.ledger.core.ai.ToolCallRequest
+import com.solstice.ledger.core.ai.ChatRequestOptions
+import com.solstice.ledger.core.ai.ResponseFormatMode
+import com.solstice.ledger.core.ai.parseAiJsonObject
 import com.solstice.ledger.core.model.AiEndpointConfig
 import com.solstice.ledger.core.model.AiSettings
 import com.solstice.ledger.core.model.ExpenseItem
@@ -37,6 +39,7 @@ class OpenAiCompatibleClientTest {
     private val config = AiEndpointConfig(baseUrl = "https://ledger.invalid", apiKey = "test-key", modelId = "vision")
     private val settings = AiSettings(modelConfig = config)
     private val requests = mutableListOf<Request>()
+    private val timeouts = mutableListOf<Pair<Int, Long>>()
 
     private fun client(
         retryDelays: List<Long> = emptyList(),
@@ -45,6 +48,7 @@ class OpenAiCompatibleClientTest {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             requests.add(request)
+            timeouts.add(chain.readTimeoutMillis() to chain.call().timeout().timeoutNanos())
             val (status, body) = reply(requests.lastIndex)
             Response.Builder()
                 .request(request)
@@ -71,53 +75,32 @@ class OpenAiCompatibleClientTest {
     @Test
     fun `chatText negotiates the cap and reuses it only for the same configuration`() = runTest {
         val client = client { index ->
-            if (index == 0) 400 to """{"error":{"message":"valid range of max_tokens is [1, 8192]"}}"""
+            if (index == 1) 422 to """{"error":{"message":"valid range of max_tokens is [1, 2048]"}}"""
             else 200 to chatReply("完成")
         }
-
-        assertEquals("完成", client.chatText("规则", "第一笔"))
-        assertEquals("完成", client.chatText("规则", "第二笔"))
-        assertEquals("完成", client.chatText("规则", "第三笔", config.copy(modelId = "provider/gpt-5")))
-
-        assertEquals(4, requests.size)
-        assertEquals(listOf(65536, 8192, 8192), (0..2).map { requestJson(it).getInt("max_tokens") })
-        assertEquals(0.1, requestJson().getDouble("temperature"), 0.0)
-        assertFalse(requestJson().has("max_completion_tokens"))
-        assertEquals("第一笔", requestJson(1).getJSONArray("messages").getJSONObject(1).getString("content"))
-        val reasoning = requestJson(3)
-        assertEquals("provider/gpt-5", reasoning.getString("model"))
-        assertEquals(65536, reasoning.getInt("max_completion_tokens"))
-        assertFalse(reasoning.has("max_tokens"))
-        assertFalse(reasoning.has("temperature"))
+        for (limit in listOf(64, 4096, 1024, 4096)) client.chatText("规则", "交易", options = ChatRequestOptions(maxTokens = limit))
+        assertEquals(listOf(64, 4096, 2048, 1024, 2048), requests.indices.map { requestJson(it).getInt("max_tokens") })
+        for (model in listOf("provider/gpt-5", "o3-mini", "deepseek-reasoner", "deepseek-r1", "qwq")) {
+            client.chatText("规则", "交易", config.copy(modelId = model), ChatRequestOptions(maxTokens = 6000))
+            val body = requestJson(requests.lastIndex)
+            val field = if (model in listOf("provider/gpt-5", "o3-mini")) "max_completion_tokens" else "max_tokens"
+            assertEquals(16384, body.getInt(field))
+            assertFalse(body.has("temperature"))
+            client.chatText("s", "u", config.copy(modelId = model), ChatRequestOptions(maxTokens = 64))
+            assertEquals(1024, requestJson(requests.lastIndex).getInt(field))
+        }
     }
 
     @Test
-    fun `chatWithTools sends parallel tools and returns all calls with their ids and arguments`() = runTest {
-        val messages = JSONArray("""[{"role":"user","content":"查两笔账"}]""")
-        val tools = JSONArray("""
-            [{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}},
-             {"type":"function","function":{"name":"total","parameters":{"type":"object"}}}]
-        """)
-        val client = client {
-            200 to """
-                {"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
-                  {"id":"call-a","type":"function","function":{"name":"lookup","arguments":"{\"id\":12}"}},
-                  {"id":"call-b","type":"function","function":{"name":"total","arguments":"{}"}}
-                ]}}]}
-            """
-        }
-
-        val response = client.chatWithTools(messages, tools)
-        val body = requestJson()
-        assertEquals(messages.toString(), body.getJSONArray("messages").toString())
-        assertEquals(tools.toString(), body.getJSONArray("tools").toString())
-        assertEquals("auto", body.getString("tool_choice"))
-        assertTrue(body.getBoolean("parallel_tool_calls"))
-        assertEquals("", response.content)
-        assertEquals(
-            listOf(ToolCallRequest("call-a", "lookup", """{"id":12}"""), ToolCallRequest("call-b", "total", "{}")),
-            response.toolCalls
-        )
+    fun `unsupported JSON mode is cached per endpoint and modality`() = runTest {
+        val client = client { if (it == 0) 400 to "response_format json_object unsupported" else 200 to chatReply("{}") }
+        val options = ChatRequestOptions(ResponseFormatMode.JSON_OBJECT)
+        client.chatText("s", "u", options = options)
+        client.chatText("s", "u", options = options)
+        client.chatVision("s", "u", listOf(ImagePayload("", "image/jpeg")), options = options)
+        client.chatText("s", "u", config.copy(modelId = "other"), options)
+        assertEquals(listOf(true, false, false, true, true), requests.indices.map { requestJson(it).has("response_format") })
+        assertEquals("json_object", requestJson().getJSONObject("response_format").getString("type"))
     }
 
     @Test
@@ -134,6 +117,7 @@ class OpenAiCompatibleClientTest {
         for (i in requests.indices) {
             val body = requestJson(i)
             assertEquals(draft.modelId, body.getString("model"))
+            assertEquals(64, body.getInt("max_tokens"))
             val parts = body.getJSONArray("messages").getJSONObject(1).getJSONArray("content")
             val imagePart = parts.getJSONObject(1)
             assertEquals("image_url", imagePart.getString("type"))
@@ -166,14 +150,16 @@ class OpenAiCompatibleClientTest {
     fun `screenshots travel in one request and preserve quantities and signed unit prices`() = runTest {
         val client = client {
             200 to chatReply("""
-                {"is_expense":true,"amount_minor":1700,"merchant":"咖啡店","category_primary":"餐饮",
-                 "category_secondary":"饮品","occurred_at_text":"2026-12-09 08:45","item_summary":[
-                   {"name":"美式","quantity":2,"unit_price_minor":1050},
-                   {"name":"打包费","quantity":1,"unit_price_minor":100},
-                   {"name":"店铺券","quantity":1,"unit_price_minor":-500}]}
+                {"v":1,"decision":"RECORD","transaction":{"amount":"17.00","merchant":"咖啡店","category_primary":"餐饮",
+                 "category_secondary":"饮品","occurred_at":"12-09 08:45","card_last4":"1234","items":[
+                   {"name":"美式","quantity":2,"kind":"ITEM","line_amount":"21"},
+                   {"name":"打包费","quantity":1,"kind":"FEE","line_amount":"1"},
+                   {"name":"店铺券","quantity":1,"kind":"DISCOUNT","line_amount":"5"}]}}
             """.trimIndent())
         }
-        val assist = ExpenseAiAssistImpl(client) { settings }
+        val assist = ExpenseAiAssistImpl(client, { settings }, {
+            listOf(UserMemory(type = MemoryType.OWN_CARD_LAST4, matchKey = "1234", valuePrimary = "招行储蓄卡 *1234"))
+        }, { LedgerTimeFormatters.parseOccurredAtText("2027-01-01")!! })
         val images = listOf(ImagePayload("YWJj", "image/jpeg"), ImagePayload("ZGVm", "image/png"))
         val result = assist.extractFromScreenshots(images)
 
@@ -188,6 +174,8 @@ class OpenAiCompatibleClientTest {
             result.items
         )
         assertEquals("咖啡店", result.merchant)
+        assertEquals("招行储蓄卡 *1234", result.fundingAccount)
+        assertEquals(1536, requestJson().getInt("max_tokens"))
         assertEquals(1700L, result.amountMinor)
         assertEquals(LedgerTimeFormatters.parseOccurredAtText("2026-12-09 08:45"), result.occurredAt)
         assertEquals(config.modelId, result.recognizerTag)
@@ -197,10 +185,10 @@ class OpenAiCompatibleClientTest {
     fun `text batch includes memories and retains both valid and skipped records`() = runTest {
         val client = client {
             200 to chatReply("""
-                {"records":[
-                  {"status":"VALID","amount_minor":1700,"merchant":"街角咖啡","occurred_at_text":"2026-12-10",
-                   "item_summary":[{"name":"优惠券","quantity":1,"unit_price_minor":-500}]},
-                  {"status":"SKIPPED","skip_reason":"零钱提现","amount_minor":50000}
+                {"v":1,"records":[
+                  {"row_ref":1,"action":"IMPORT","transaction":{"amount":"17","merchant":"街角咖啡","occurred_at":"2026-12-10",
+                   "items":[{"name":"优惠券","kind":"DISCOUNT","quantity":1,"line_amount":"5"}]}},
+                  {"row_ref":2,"action":"SKIP","skip_reason":"零钱提现","transaction":{"amount":500}}
                 ]}
             """.trimIndent())
         }
@@ -216,11 +204,13 @@ class OpenAiCompatibleClientTest {
         val result = extractor.extractBatchFromTextChunk(rows, "商户,金额", "账单.csv")
 
         val messages = requestJson().getJSONArray("messages")
-        assertTrue(messages.getJSONObject(0).getString("content").contains("街角咖啡→餐饮/饮品"))
+        assertFalse(messages.getJSONObject(0).getString("content").contains("街角咖啡"))
+        assertEquals(8192, requestJson().getInt("max_tokens"))
         val text = messages.getJSONObject(1).getString("content")
         assertTrue(text.contains("商户,金额"))
         assertTrue(text.contains("账单.csv"))
-        assertTrue(text.contains(rows))
+        assertTrue(text.contains("[#1] 街角咖啡,17.00\n[#2] 提现,500.00"))
+        assertEquals("饮品", result.records.first().categorySecondary)
         assertEquals(config.modelId, result.recognizerTag)
         assertEquals(
             listOf(BatchCandidateStatus.VALID, BatchCandidateStatus.SKIPPED),
@@ -262,7 +252,7 @@ class OpenAiCompatibleClientTest {
 
     @Test
     fun `json null fields never persist literal null and prefixed brackets do not break batch json`() = runTest {
-        val rawBatch = """[说明] 以下是提取结果：{"records":[{"status":"VALID","amount_minor":1200,"currency":null,"merchant":null,"payment_method":null,"funding_account":"招行卡 *1234","purchase_platform":null,"order_no":null,"note":null}]}"""
+        val rawBatch = """[说明] 以下是提取结果：{"v":1,"records":[{"row_ref":1,"action":"IMPORT","transaction":{"amount":12,"currency":null,"merchant":null,"payment_method":"招行卡 *1234","purchase_platform":null,"order_no":null,"note":null}}]}"""
         val parsed = BatchAiExtractor.parseBatchExtractionJson(rawBatch, defaultTime = 1_700_000_000_000L, tag = "test")
         assertEquals(1, parsed.records.size)
         val rec = parsed.records.single()
@@ -274,10 +264,82 @@ class OpenAiCompatibleClientTest {
         assertEquals("", rec.note)
 
         val emptyClient = client {
-            200 to """{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"","reasoning_content":null}}]}"""
+            200 to """{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"partial","reasoning_content":null}}]}"""
         }
         val err = runCatching { emptyClient.chatText("规则", "账单") }.exceptionOrNull()
         assertTrue(err is RecognitionException)
-        assertEquals("模型返回空内容 (finish_reason=length)", err!!.message)
+        assertEquals("模型输出被长度截断 (finish_reason=length)", err!!.message)
     }
+    @Test
+    fun `vision distinguishes rejection ambiguity and invalid amount`() = runTest {
+        var reply = """{"v":1,"decision":"REJECT","reason":"无交易"}"""
+        val assist = ExpenseAiAssistImpl(client { 200 to chatReply(reply) }, { settings })
+        val images = listOf(ImagePayload("", "image/jpeg"))
+        assertEquals("无交易", assist.extractFromScreenshots(images).ignoreReason)
+        reply = """{"v":1,"decision":"AMBIGUOUS"}"""
+        assertTrue(assist.extractFromScreenshots(images).isAmbiguous)
+        reply = """{"v":1,"decision":"RECORD","transaction":{"amount_minor":1200}}"""
+        assertTrue(runCatching { assist.extractFromScreenshots(images) }.exceptionOrNull() is RecognitionException)
+    }
+
+    @Test
+    fun `balanced scanner ignores braces in escaped strings and trailing prose`() {
+        val obj = JSONObject().put("description", "括号 }{ 与引号 \" }").put("nested", JSONObject().put("count", 2))
+        assertEquals(obj.toString(), parseAiJsonObject("说明 {不是对象} $obj 后记 {其他}").toString())
+    }
+
+    @Test
+    fun `content filter rejects a nonempty response`() = runTest {
+        val client = client { 200 to """{"choices":[{"finish_reason":"content_filter","message":{"content":"partial"}}]}""" }
+        val error = runCatching { client.chatText("s", "u") }.exceptionOrNull()
+        assertTrue(error is RecognitionException && "content_filter" in error.message.orEmpty())
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `short timeout applies to read and call with one injected backoff`() = runTest {
+        val client = client(listOf(17L, 29L)) { throw IOException("offline") }
+        val failure = runCatching { client.chatText("s", "u", options = ChatRequestOptions(callTimeoutSeconds = 35L)) }.exceptionOrNull()
+        assertTrue(failure is RecognitionException)
+        assertEquals(listOf(35000 to 35_000_000_000L, 35000 to 35_000_000_000L), timeouts)
+        assertEquals(17L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `JSON numeric amount retains its exact decimal literal on Android`() {
+        val obj = parseAiJsonObject("""{"amount":92233720368547758.07,"items":[{"line_amount":1.89e1}]}""")
+        assertEquals("92233720368547758.07", obj.get("amount"))
+        assertEquals("1.89e1", obj.getJSONArray("items").getJSONObject(0).get("line_amount"))
+        assertEquals(Long.MAX_VALUE, com.solstice.ledger.core.model.MoneyFormatters.parseMajorToMinor(obj.getString("amount")))
+    }
+
+    @Test
+    fun `context window error does not poison static cap while numberless static cap caches step-down`() = runTest {
+        var step = 0
+        val client = client {
+            when (step++) {
+                0 -> 400 to """{"error":{"message":"input (3500) + max_tokens (4096) exceeds context window 4096, max_tokens must be <= 596"}}"""
+                1 -> 200 to chatReply("ok-context")
+                2 -> 200 to chatReply("ok-next")
+                3 -> 400 to """{"error":{"message":"max_tokens exceeded maximum allowed"}}"""
+                4 -> 200 to chatReply("ok-stepped")
+                else -> 200 to chatReply("ok-cached")
+            }
+        }
+        assertEquals("ok-context", client.chatText("s", "big", options = ChatRequestOptions(maxTokens = 4096)))
+        assertEquals("ok-next", client.chatText("s", "small", options = ChatRequestOptions(maxTokens = 4096)))
+        val other = config.copy(modelId = "low-cap")
+        assertEquals("ok-stepped", client.chatText("s", "u", other, ChatRequestOptions(maxTokens = 4096)))
+        assertEquals("ok-cached", client.chatText("s", "u", other, ChatRequestOptions(maxTokens = 4096)))
+        assertEquals(listOf(4096, 596, 4096, 4096, 2048, 2048), requests.indices.map { requestJson(it).getInt("max_tokens") })
+    }
+
+    @Test
+    fun `protocol scanner recovers from unclosed leading brace and skips non-v1 example object`() {
+        val raw = """参考格式 {未闭合 {"example":"ignore"} 结果：{"v":1,"decision":"REJECT","reason":"非账单"}"""
+        val obj = com.solstice.ledger.core.ai.parseProtocolObject(raw)
+        assertEquals(1, obj.getInt("v"))
+        assertEquals("REJECT", obj.getString("decision"))
+    }
+
 }

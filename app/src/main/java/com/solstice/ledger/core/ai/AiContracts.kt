@@ -1,11 +1,8 @@
 package com.solstice.ledger.core.ai
 
 import com.solstice.ledger.core.model.AiEndpointConfig
-import com.solstice.ledger.core.model.Expense
 import com.solstice.ledger.core.model.ExtractedTransaction
-import com.solstice.ledger.core.model.MergedExpensePayload
-import com.solstice.ledger.core.model.TransactionEvidence
-import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 class RecognitionException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -15,42 +12,33 @@ data class ImagePayload(
     val mimeType: String
 )
 
-data class ToolCallRequest(
-    val id: String,
-    val name: String,
-    val argumentsJson: String
-)
+enum class ResponseFormatMode { PLAIN_TEXT, JSON_OBJECT }
 
-data class AgentChatResponse(
-    val content: String,
-    val toolCalls: List<ToolCallRequest>
-)
-
-/**
- * OpenAI 兼容 Tool-Calling 传输层抽象（生产环境由 OpenAiCompatibleClient 实现，单测可纯 JVM 替身注入）。
- */
-interface DeepSeekToolChatClient {
-    suspend fun chatWithTools(
-        messages: JSONArray,
-        tools: JSONArray
-    ): AgentChatResponse
+data class ChatRequestOptions(
+    val responseFormat: ResponseFormatMode = ResponseFormatMode.PLAIN_TEXT,
+    val maxTokens: Int = 1024,
+    val callTimeoutSeconds: Long? = null
+) {
+    init {
+        require(maxTokens > 0)
+        require(callTimeoutSeconds == null || callTimeoutSeconds > 0)
+    }
 }
 
-/**
- * 底层 OpenAI 兼容纯传输能力（文本、视觉、模型管理与多模态连接测试）。
- */
 interface OpenAiChatTransport {
     suspend fun chatText(
         systemPrompt: String,
         userText: String,
-        configOverride: AiEndpointConfig? = null
+        configOverride: AiEndpointConfig? = null,
+        options: ChatRequestOptions = ChatRequestOptions()
     ): String
 
     suspend fun chatVision(
         systemPrompt: String,
         userPrompt: String,
         images: List<ImagePayload>,
-        configOverride: AiEndpointConfig? = null
+        configOverride: AiEndpointConfig? = null,
+        options: ChatRequestOptions = ChatRequestOptions()
     ): String
 
     suspend fun fetchModels(config: AiEndpointConfig): Result<List<String>>
@@ -58,35 +46,64 @@ interface OpenAiChatTransport {
     suspend fun testMultimodalConnection(config: AiEndpointConfig): Result<String>
 }
 
-/**
- * 面向记账录入多图识图与账单手动/待确认合并的窄 AI 助手接口。
- */
 interface ExpenseAiAssist {
-    /** 从用户上传的一张或多张照片/截图联合提取唯一一条结构化收支信息（原图不落盘） */
     suspend fun extractFromScreenshots(images: List<ImagePayload>): ExtractedTransaction
-
-    /** 待确认箱合并或详情页手动合并两笔账单时返回合并结果 */
-    suspend fun mergeIntoExpense(
-        target: Expense,
-        targetEvidences: List<TransactionEvidence>,
-        incomingEvidences: List<TransactionEvidence>
-    ): MergedExpensePayload
 }
 
 internal fun JSONObject.optNonNullString(key: String, fallback: String = ""): String =
     if (isNull(key)) fallback else optString(key, fallback)
 
-internal fun parseAiJsonObject(raw: String): JSONObject {
-    val stripped = raw.trim()
-        .removePrefix("```json")
-        .removePrefix("```JSON")
-        .removePrefix("```")
-        .removeSuffix("```")
-        .trim()
-    val start = stripped.indexOf('{')
-    val end = stripped.lastIndexOf('}')
-    if (start < 0 || end <= start) {
-        throw RecognitionException("模型未返回有效 JSON")
+internal fun JSONObject.optNullableString(key: String): String? =
+    optNonNullString(key).trim().takeIf { it.isNotEmpty() }
+
+// Android 的 JSONObject 会将含小数的 JSON 数字先转换成 Double。保留金额的原始十进制字面量。
+private val monetaryNumberOrString = Regex(
+    """("(?:amount|order_total|line_amount)"\s*:\s*)(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=\s*[,}])|"(?:[^"\\]++|\\.)*+""" + '"'
+)
+
+internal fun parseAiJsonObject(raw: String): JSONObject =
+    findAiJsonObject(raw) { true }
+
+internal fun findAiJsonObject(raw: String, predicate: (JSONObject) -> Boolean): JSONObject {
+    var parseError: JSONException? = null
+    var matchedAnyValidObject = false
+    var pos = raw.indexOf('{')
+    while (pos >= 0) {
+        val end = findBalancedBraceEnd(raw, pos)
+        if (end > pos) {
+            try {
+                val objectText = monetaryNumberOrString.replace(raw.substring(pos, end + 1)) {
+                    if (it.groups[1] == null) it.value else it.groupValues[1] + JSONObject.quote(it.groupValues[2])
+                }
+                val parsed = JSONObject(objectText)
+                matchedAnyValidObject = true
+                if (predicate(parsed)) return parsed
+                pos = raw.indexOf('{', end + 1)
+                continue
+            } catch (e: JSONException) {
+                parseError = e
+            }
+        }
+        pos = raw.indexOf('{', pos + 1)
     }
-    return JSONObject(stripped.substring(start, end + 1))
+    if (matchedAnyValidObject) throw RecognitionException("无效协议版本 v")
+    throw RecognitionException("模型未返回有效 JSON 对象", parseError)
+}
+
+private fun findBalancedBraceEnd(raw: String, start: Int): Int {
+    var depth = 0
+    var quoted = false
+    var escaped = false
+    for (i in start until raw.length) {
+        val char = raw[i]
+        when {
+            escaped -> escaped = false
+            quoted && char == '\\' -> escaped = true
+            char == '"' -> quoted = !quoted
+            quoted -> continue
+            char == '{' -> depth++
+            char == '}' -> if (--depth == 0) return i
+        }
+    }
+    return -1
 }

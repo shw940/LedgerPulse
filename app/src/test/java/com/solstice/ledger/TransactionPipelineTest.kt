@@ -1,11 +1,8 @@
 package com.solstice.ledger
 
-import com.solstice.ledger.core.ai.AgentChatResponse
-import com.solstice.ledger.core.ai.DeepSeekToolChatClient
-import com.solstice.ledger.core.ai.ExpenseAiAssist
 import com.solstice.ledger.core.ai.ImagePayload
 import com.solstice.ledger.core.ai.RecognitionException
-import com.solstice.ledger.core.ai.ToolCallRequest
+import com.solstice.ledger.core.ledger.ExpenseFieldReconciler
 import com.solstice.ledger.core.ledger.ExpenseManager
 import com.solstice.ledger.core.ledger.ExpenseReminderScheduler
 import com.solstice.ledger.core.ledger.NoOpReminderScheduler
@@ -19,7 +16,6 @@ import com.solstice.ledger.core.model.ExpenseItemCodec
 import com.solstice.ledger.core.model.FailedNotificationItem
 import com.solstice.ledger.core.model.LedgerTimeFormatters
 import com.solstice.ledger.core.model.MemoryType
-import com.solstice.ledger.core.model.MergedExpensePayload
 import com.solstice.ledger.core.model.PipelineOutcome
 import com.solstice.ledger.core.model.RawNotificationInput
 import com.solstice.ledger.core.model.TransactionEvidence
@@ -27,43 +23,51 @@ import com.solstice.ledger.core.model.TransactionType
 import com.solstice.ledger.core.store.LedgerStore
 import com.solstice.ledger.core.store.toDomain
 import com.solstice.ledger.core.store.toEntity
-import com.solstice.ledger.feature.autocapture.AgentToolSchemas
-import com.solstice.ledger.feature.autocapture.DeepSeekAccountingAgent
 import com.solstice.ledger.feature.autocapture.TransactionPipeline
 import com.solstice.ledger.service.SmsTransactionReceiver
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.flow.first
-import org.json.JSONArray
+import com.solstice.ledger.core.ai.ChatRequestOptions
+import com.solstice.ledger.core.ai.OpenAiChatTransport
+import com.solstice.ledger.core.ai.ResponseFormatMode
+import com.solstice.ledger.core.model.AiEndpointConfig
+import com.solstice.ledger.core.model.MoneyFormatters
+import com.solstice.ledger.feature.autocapture.NotificationDecisionEngine
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-internal object TestExpenseAiAssist : ExpenseAiAssist {
-    override suspend fun extractFromScreenshots(images: List<ImagePayload>) = error("测试直接提交截图草稿")
+internal class NotificationTestTransport(
+    val respond: suspend (JSONObject) -> String
+) : OpenAiChatTransport {
+    val systems = mutableListOf<String>()
+    val requests = mutableListOf<JSONObject>()
 
-    override suspend fun mergeIntoExpense(
-        target: Expense,
-        targetEvidences: List<TransactionEvidence>,
-        incomingEvidences: List<TransactionEvidence>
-    ): MergedExpensePayload = MergedExpensePayload(
-        merchant = target.merchant,
-        categoryPrimary = target.categoryPrimary,
-        categorySecondary = target.categorySecondary,
-        items = target.items,
-        purchasePlatform = target.purchasePlatform,
-        paymentChannel = target.paymentChannel,
-        fundingAccount = incomingEvidences.first().fundingAccount,
-        orderNo = target.orderNo,
-        occurredAt = target.occurredAt
-    )
+    override suspend fun chatText(systemPrompt: String, userText: String, configOverride: AiEndpointConfig?, options: ChatRequestOptions): String {
+        assertEquals(ChatRequestOptions(ResponseFormatMode.JSON_OBJECT, 1024, 35), options)
+        systems.add(systemPrompt)
+        val user = JSONObject(userText)
+        requests.add(user)
+        return respond(user)
+    }
+    override suspend fun chatVision(systemPrompt: String, userPrompt: String, images: List<ImagePayload>, configOverride: AiEndpointConfig?, options: ChatRequestOptions): String = error("unexpected vision")
+    override suspend fun fetchModels(config: AiEndpointConfig): Result<List<String>> = error("unexpected fetch")
+    override suspend fun testMultimodalConnection(config: AiEndpointConfig): Result<String> = error("unexpected probe")
 }
+
+internal fun decision(
+    action: String, fields: String = "{}", ref: String? = null, discount: Boolean = false, note: String = ""
+): String = JSONObject().put("v", 1).put("action", action).put("extracted", JSONObject(fields))
+    .put("target_ref", ref).put("is_discount_settlement", discount).put("discount_note", note).toString()
 
 class TransactionPipelineTest {
 
@@ -88,30 +92,13 @@ class TransactionPipelineTest {
         store: LedgerStore,
         clock: () -> Long,
         reminders: ExpenseReminderScheduler = NoOpReminderScheduler,
-        reply: suspend (JSONArray) -> AgentChatResponse
-    ): TransactionPipeline {
-        val client = object : DeepSeekToolChatClient {
-            override suspend fun chatWithTools(messages: JSONArray, tools: JSONArray): AgentChatResponse = reply(messages)
-        }
-        return TransactionPipeline(
-            store = store,
-            agent = DeepSeekAccountingAgent(client, store, ::defaultSettings),
-            settingsProvider = ::defaultSettings,
-            reminderScheduler = reminders,
-            clock = clock
-        )
-    }
-
-    private fun tool(name: String, arguments: String = "{}") =
-        AgentChatResponse("", listOf(ToolCallRequest(name, name, arguments)))
+        reply: suspend (JSONObject) -> String
+    ) = TransactionPipeline(store, NotificationDecisionEngine(NotificationTestTransport(reply), ::defaultSettings),
+        ::defaultSettings, reminders, clock)
 
     private fun createExpense(amountMinor: Long, merchant: String) =
-        tool(AgentToolSchemas.TOOL_CREATE_EXPENSE, """{"amount_minor":$amountMinor,"merchant":"$merchant","category_primary":"餐饮"}""")
-
-    private fun userMessage(messages: JSONArray) = JSONObject(messages.getJSONObject(1).getString("content"))
-
-    private fun searchResult(messages: JSONArray): JSONArray =
-        JSONObject(messages.getJSONObject(messages.length() - 1).getString("content")).getJSONArray("expenses")
+        decision("CREATE", JSONObject().put("amount", MoneyFormatters.formatPlainNumber(amountMinor))
+            .put("merchant", merchant).put("category_primary", "餐饮").toString())
 
     @Test
     fun `luckin wechat cmb concurrent notifications merge into single enriched expense with 3 evidences`() = runTest {
@@ -120,34 +107,18 @@ class TransactionPipelineTest {
         val now = 1_700_000_000_000L
         val candidateCounts = mutableListOf<Int>()
         val pipeline = pipeline(store, { now }, reminder) { messages ->
-            if (messages.length() == 2) {
-                delay(10)
-                tool(AgentToolSchemas.TOOL_SEARCH_RECENT_EXPENSES,
-                    """{"amount_min_minor":1890,"amount_max_minor":1890,"keyword":"瑞幸","transaction_type":"EXPENSE"}""")
-            } else {
-                val candidates = searchResult(messages)
-                candidateCounts.add(candidates.length())
-                when (val source = userMessage(messages).getString("package_name")) {
-                    "com.lucky.luckyclient" -> tool(AgentToolSchemas.TOOL_CREATE_EXPENSE, """
-                        {"amount_minor":1890,"merchant":"瑞幸咖啡","category_primary":"餐饮",
-                         "items":[{"name":"生椰拿铁","unit_price_minor":1890}]}
-                    """.trimIndent())
-                    "com.tencent.mm", "cmb.pb" -> {
-                        val target = candidates.getJSONObject(0)
-                        val sources = target.getJSONArray("existing_source_packages")
-                        assertEquals("com.lucky.luckyclient", sources.getString(0))
-                        val paymentMethod = if (source == "com.tencent.mm") {
-                            "微信支付"
-                        } else {
-                            assertEquals("com.tencent.mm", sources.getString(1))
-                            "招商银行 *1234"
-                        }
-                        tool(AgentToolSchemas.TOOL_MERGE_INTO_EXPENSE,
-                            """{"target_expense_id":${target.getLong("id")},"payment_method":"$paymentMethod"}""")
-                    }
-                    else -> error("意外通知来源 $source")
-                }
+            val candidates = messages.getJSONArray("candidates")
+            candidateCounts.add(candidates.length())
+            delay(10)
+            val source = messages.getJSONObject("event").getString("package_name")
+            val fields = when (source) {
+                "com.lucky.luckyclient" -> """{"amount":"18.90","merchant":"瑞幸咖啡","category_primary":"餐饮",
+                    "items":[{"name":"生椰拿铁","kind":"ITEM","line_amount":"18.90"}]}"""
+                "com.tencent.mm" -> """{"amount":"18.90","merchant":"财付通","payment_method":"微信支付"}"""
+                else -> """{"amount":"18.90","merchant":"财付通-瑞幸","payment_method":"招商银行 *1234"}"""
             }
+            if (candidates.length() == 0) decision("CREATE", fields)
+            else decision("MERGE", fields, candidates.getJSONObject(0).getString("ref"))
         }
 
         val n1 = RawNotificationInput(
@@ -194,7 +165,7 @@ class TransactionPipelineTest {
         assertEquals(listOf(ExpenseItem("生椰拿铁", 1, 1890L)), exp.items)
         assertEquals("招商银行 *1234", exp.fundingAccount)
         assertEquals(3, exp.evidenceCount)
-        assertEquals(listOf(0, 1, 1), candidateCounts)
+        assertEquals(listOf(0, 0, 0, 1, 1), candidateCounts)
         val evidences = store.getEvidencesForExpense(exp.id).associateBy { it.sourceAppPackage }
         assertEquals(setOf(n1.packageName, n2.packageName, n3.packageName), evidences.keys)
         assertEquals("微信支付", evidences.getValue(n2.packageName).fundingAccount)
@@ -221,29 +192,21 @@ class TransactionPipelineTest {
     }
 
     @Test
-    fun `two minute window blocks auto match after expiry while strong orderNo still matches`() = runTest {
+    fun `independent purchases remain separate while a reliable order number matches`() = runTest {
         val store = InMemoryLedgerStore()
         var now = 1_700_000_000_000L
         val pipeline = pipeline(store, { now }) { messages ->
-            val body = userMessage(messages).getString("body")
-            if (messages.length() == 2) {
-                when {
-                    "支付成功" in body -> tool(AgentToolSchemas.TOOL_CREATE_EXPENSE,
-                        """{"amount_minor":1890,"merchant":"瑞幸咖啡","order_no":"ORD20261209001"}""")
-                    "ORD20261209001" in body -> tool(AgentToolSchemas.TOOL_SEARCH_RECENT_EXPENSES,
-                        """{"window_hours":2,"keyword":"ORD20261209001"}""")
-                    else -> tool(AgentToolSchemas.TOOL_SEARCH_RECENT_EXPENSES, """{"window_hours":0.0333333333}""")
+            val body = messages.getJSONObject("event").getString("body")
+            val fields = """{"amount":"18.90","merchant":"瑞幸咖啡","order_no":"ORD20261209001"}"""
+            when {
+                "支付成功" in body -> decision("CREATE", fields)
+                "ORD20261209001" in body -> {
+                    val candidates = messages.getJSONArray("candidates")
+                    val target = (0 until candidates.length()).map { candidates.getJSONObject(it) }
+                        .single { it.optString("order_no") == "ORD20261209001" }
+                    decision("MERGE", fields, target.getString("ref"))
                 }
-            } else {
-                val candidates = searchResult(messages)
-                if ("ORD20261209001" in body) {
-                    assertEquals(1, candidates.length())
-                    val id = candidates.getJSONObject(0).getLong("id")
-                    tool(AgentToolSchemas.TOOL_MERGE_INTO_EXPENSE, """{"target_expense_id":$id}""")
-                } else {
-                    assertEquals(0, candidates.length())
-                    createExpense(1890L, "瑞幸咖啡")
-                }
+                else -> createExpense(1890L, "瑞幸咖啡")
             }
         }
 
@@ -259,7 +222,7 @@ class TransactionPipelineTest {
         )
         assertTrue(r1 is PipelineOutcome.CreatedNew)
 
-        // 超过 2 分钟（121 秒后），无订单号通知不再允许自动 MATCH -> 新建账单
+        // 模型判为独立消费。
         now += 121_000L
         val r2 = pipeline.processNotification(
             RawNotificationInput(
@@ -297,18 +260,14 @@ class TransactionPipelineTest {
         var now = 1_700_000_000_000L
 
         val pipeline = pipeline(store, { now }, reminder) { messages ->
-            if (userMessage(messages).getString("package_name") == "com.lucky.luckyclient") {
+            if (messages.getJSONObject("event").getString("package_name") == "com.lucky.luckyclient") {
                 createExpense(1890L, "瑞幸咖啡")
             } else {
-                val targetId = store.getAllExpenses().single().id
-                tool(AgentToolSchemas.TOOL_MERGE_INTO_EXPENSE, """
-                    {"target_expense_id":$targetId,"corrected_amount_minor":1000,"currency":"USD",
-                     "merchant":"AI强行改名","category_primary":"交通","category_secondary":"打车",
-                     "payment_method":"招商银行 *1234","note_append":"AI备注"}
-                """.trimIndent())
+                decision("MERGE", """{"amount":"10","merchant":"AI强行改名","category_primary":"交通",
+                    "category_secondary":"打车","payment_method":"招商银行 *1234","note":"AI备注"}""", "c1", discount = true)
             }
         }
-        val manager = ExpenseManager(store, TestExpenseAiAssist, reminder, clock = { now })
+        val manager = ExpenseManager(store, reminder, clock = { now })
 
         val r1 = pipeline.processNotification(
             RawNotificationInput(
@@ -370,20 +329,14 @@ class TransactionPipelineTest {
         val store = InMemoryLedgerStore()
         var now = 1_700_000_000_000L
         val pipeline = pipeline(store, { now }) { messages ->
-            when (val source = userMessage(messages).getString("package_name")) {
+            when (val source = messages.getJSONObject("event").getString("package_name")) {
                 "com.tencent.mm" -> createExpense(1890L, "瑞幸咖啡")
                 "com.eg.android.AlipayGphone" -> createExpense(1890L, "麦当劳")
-                "com.icbc" -> if (messages.length() == 2) {
-                    tool(AgentToolSchemas.TOOL_SEARCH_RECENT_EXPENSES, """{"keyword":"瑞幸"}""")
-                } else {
-                    assertEquals(2, searchResult(messages).length())
-                    tool(AgentToolSchemas.TOOL_DEFER_TO_USER,
-                        """{"suggested_amount_minor":1890,"payment_method":"中国工商银行 *8899"}""")
-                }
+                "com.icbc" -> decision("DEFER", """{"amount":"18.90","payment_method":"中国工商银行 *8899"}""")
                 else -> error("意外通知来源 $source")
             }
         }
-        val manager = ExpenseManager(store, TestExpenseAiAssist, clock = { now })
+        val manager = ExpenseManager(store, clock = { now })
 
         // 场景二：微信 45 秒内连续两笔相同金额瑞幸 -> 2 笔独立账单（且去重器不能误杀 45 秒后通知）
         val s2a = pipeline.processNotification(
@@ -429,7 +382,9 @@ class TransactionPipelineTest {
         val store = InMemoryLedgerStore()
         val now = 1_700_000_000_000L
         var networkDown = true
+        var calls = 0
         val pipeline = pipeline(store, { now }) {
+            calls++
             if (networkDown) throw RecognitionException("网络不可用")
             delay(10)
             createExpense(2500L, "美团")
@@ -449,6 +404,7 @@ class TransactionPipelineTest {
         val outcomes = List(2) { async { pipeline.retryFailedNotification(failedId) } }.awaitAll()
         assertEquals(1, outcomes.count { it is PipelineOutcome.CreatedNew })
         assertEquals(1, outcomes.count { it is PipelineOutcome.FilteredOut })
+        assertEquals(2, calls)
         assertEquals(0, store.getAllFailedNotifications().size)
         val expense = store.getAllExpenses().single()
         assertEquals("美团", expense.merchant)
@@ -461,7 +417,7 @@ class TransactionPipelineTest {
         val now = 1_700_000_000_000L
         var networkDown = true
         val pipeline = pipeline(store, { now }) { messages ->
-            assertEquals("SMS", userMessage(messages).getString("source_type"))
+            assertEquals("SMS", messages.getJSONObject("event").getString("source_type"))
             if (networkDown) throw RecognitionException("网络不可用")
             createExpense(1500L, "咖啡店")
         }
@@ -526,19 +482,13 @@ class TransactionPipelineTest {
         var failWechat = true
 
         val pipeline = pipeline(store, { now }) { messages ->
-            val input = userMessage(messages)
+            val input = messages.getJSONObject("event")
             if (input.getString("package_name") == "com.lucky.luckyclient") {
                 createExpense(1890L, "瑞幸咖啡")
             } else {
                 if (failWechat) throw RecognitionException("电梯断网")
                 assertEquals(LedgerTimeFormatters.formatFullDateTime(now - 300_000L), input.getString("event_time"))
-                if (messages.length() == 2) {
-                    tool(AgentToolSchemas.TOOL_SEARCH_RECENT_EXPENSES, """{"window_hours":0.0333333333}""")
-                } else {
-                    val id = searchResult(messages).getJSONObject(0).getLong("id")
-                    tool(AgentToolSchemas.TOOL_MERGE_INTO_EXPENSE,
-                        """{"target_expense_id":$id,"payment_method":"微信支付"}""")
-                }
+                decision("MERGE", """{"amount":"18.90","payment_method":"微信支付"}""", "c1")
             }
         }
 
@@ -623,13 +573,13 @@ class TransactionPipelineTest {
         val store = InMemoryLedgerStore()
         val now = 1_700_000_000_000L
         val pipeline = pipeline(store, { now }) {
-            tool(AgentToolSchemas.TOOL_CREATE_EXPENSE, """
-                {"amount_minor":1500,"merchant":"咖啡店","category_primary":"餐饮","items":[
-                 {"name":"咖啡","unit_price_minor":2000},{"name":"优惠券","unit_price_minor":-500},
-                 {"name":"赠品","unit_price_minor":0}]}
+            decision("CREATE", """
+                {"amount":"15","merchant":"咖啡店","category_primary":"餐饮","items":[
+                 {"name":"咖啡","kind":"ITEM","line_amount":"20"},{"name":"优惠券","kind":"DISCOUNT","line_amount":"5"},
+                 {"name":"赠品","kind":"ITEM","line_amount":0}]}
             """.trimIndent())
         }
-        val manager = ExpenseManager(store, TestExpenseAiAssist)
+        val manager = ExpenseManager(store)
         val created = pipeline.processNotification(
             RawNotificationInput("com.tencent.mm", "微信", "discount", now, "微信支付", "向咖啡店付款15.00元")
         ) as PipelineOutcome.CreatedNew
@@ -662,22 +612,12 @@ class TransactionPipelineTest {
     @Test
     fun `pending create merge and ignore consume each evidence only once`() = runTest {
         val store = InMemoryLedgerStore()
-        val aiAssist = object : ExpenseAiAssist by TestExpenseAiAssist {
-            override suspend fun mergeIntoExpense(
-                target: Expense,
-                targetEvidences: List<TransactionEvidence>,
-                incomingEvidences: List<TransactionEvidence>
-            ): MergedExpensePayload {
-                delay(10)
-                return TestExpenseAiAssist.mergeIntoExpense(target, targetEvidences, incomingEvidences)
-            }
-        }
         val now = 1_700_000_000_000L
         val pipeline = pipeline(store, { now }) {
-            tool(AgentToolSchemas.TOOL_DEFER_TO_USER,
-                """{"suggested_amount_minor":1890,"merchant":"咖啡店","category_primary":"餐饮"}""")
+            decision("DEFER",
+                """{"amount":"18.90","merchant":"咖啡店","category_primary":"餐饮"}""")
         }
-        val manager = ExpenseManager(store, aiAssist, clock = { now })
+        val manager = ExpenseManager(store, clock = { now })
         suspend fun enqueue(key: String, postTime: Long, body: String): Long {
             val input = RawNotificationInput("com.tencent.mm", "微信", key, postTime, "微信支付", body)
             return (pipeline.processNotification(input) as PipelineOutcome.PendingReview).evidenceId
@@ -713,14 +653,14 @@ class TransactionPipelineTest {
         val store = InMemoryLedgerStore()
         val now = 1_700_000_000_000L
         val pipeline = pipeline(store, { now }) { messages ->
-            if (userMessage(messages).getString("package_name") == "com.lucky.luckyclient") {
+            if (messages.getJSONObject("event").getString("package_name") == "com.lucky.luckyclient") {
                 createExpense(1890L, "瑞幸咖啡")
             } else {
-                tool(AgentToolSchemas.TOOL_CREATE_EXPENSE,
-                    """{"amount_minor":1890,"merchant":"瑞幸咖啡","payment_method":"招商银行 *1234"}""")
+                decision("CREATE",
+                    """{"amount":"18.90","merchant":"瑞幸咖啡","payment_method":"招商银行 *1234"}""")
             }
         }
-        val manager = ExpenseManager(store, TestExpenseAiAssist, clock = { now })
+        val manager = ExpenseManager(store, clock = { now })
 
         val target = pipeline.processNotification(
             RawNotificationInput("com.lucky.luckyclient", "瑞幸咖啡", "merge1", now, "瑞幸咖啡", "生椰拿铁订单支付成功，实付18.90元")
@@ -744,12 +684,12 @@ class TransactionPipelineTest {
         val store = InMemoryLedgerStore()
         val now = 1_700_000_000_000L
         val pipeline = pipeline(store, { now }) { messages ->
-            when (val body = userMessage(messages).getString("body")) {
+            when (val body = messages.getJSONObject("event").getString("body")) {
                 "向肯德基付款35.00元" -> createExpense(3500L, "肯德基")
-                "微信支付收款到账100.00元" -> tool(AgentToolSchemas.TOOL_CREATE_EXPENSE,
-                    """{"amount_minor":10000,"merchant":"微信","transaction_type":"INCOME"}""")
+                "微信支付收款到账100.00元" -> decision("CREATE",
+                    """{"amount":"100","merchant":"微信","tx_type":"INCOME"}""")
                 "向美团付款100.00元" -> createExpense(10000L, "美团")
-                "卡间自己转账支出200.00元" -> tool(AgentToolSchemas.TOOL_IGNORE_EVENT)
+                "卡间自己转账支出200.00元" -> decision("IGNORE")
                 "法棍消费15.00元" -> createExpense(1500L, "社区面包店")
                 else -> error("意外的通知原文 $body")
             }
@@ -803,4 +743,226 @@ class TransactionPipelineTest {
         val allowed = pipeline.processNotification(nicheInput)
         assertTrue(allowed is PipelineOutcome.CreatedNew)
     }
+    @Test
+    fun `slow decision never blocks an unrelated notification`() = runTest {
+        val store = InMemoryLedgerStore()
+        val now = 1_700_000_000_000L
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val pipeline = pipeline(store, { now }) { user ->
+            if (user.getJSONObject("event").getString("package_name") == "slow") {
+                started.complete(Unit)
+                release.await()
+                createExpense(1500, "慢通知")
+            } else createExpense(15000, "快通知")
+        }
+        val slow = async { pipeline.processNotification(RawNotificationInput("slow", "商户", "a", now, "支付", "消费15元")) }
+        started.await()
+        val fast = pipeline.processNotification(RawNotificationInput("fast", "商户", "b", now, "支付", "消费150元"))
+        assertTrue(fast is PipelineOutcome.CreatedNew)
+        assertTrue(!slow.isCompleted)
+        release.complete(Unit)
+        assertTrue(slow.await() is PipelineOutcome.CreatedNew)
+    }
+
+    @Test
+    fun `invalid merges preserve the incoming evidence in review`() = runTest {
+        val store = InMemoryLedgerStore()
+        val now = 1_700_000_000_000L
+        var fields = """{"amount":"20","merchant":"瑞幸咖啡","currency":"JPY"}"""
+        var reply = decision("CREATE", fields)
+        var beforeReply: suspend () -> Unit = {}
+        val pipeline = pipeline(store, { now }) { beforeReply(); reply }
+        suspend fun process(source: String, key: String) = pipeline.processNotification(
+            RawNotificationInput(source, source, key, now, "支付", "消费20元 $key"))
+        val original = process("merchant", "create") as PipelineOutcome.CreatedNew
+        val id = original.expenseId
+        suspend fun checkPending(source: String, key: String, amount: String, currency: String = "JPY",
+            discount: Boolean = false, ref: String = "c1", type: String = "EXPENSE") {
+            fields = """{"amount":"$amount","currency":"$currency","tx_type":"$type","merchant":"财付通","payment_method":"银行卡"}"""
+            reply = decision("MERGE", fields, ref, discount)
+            val review = process(source, key) as PipelineOutcome.PendingReview
+            val saved = store.getEvidenceById(review.evidenceId)!!
+            assertEquals(MoneyFormatters.parseMajorToMinor(amount), saved.amountMinor)
+            assertEquals(currency, saved.currency)
+            assertEquals("财付通", saved.merchant)
+            assertEquals("银行卡", saved.fundingAccount)
+            assertNull(saved.expenseId)
+        }
+        checkPending("bank", "涨价", "500", discount = true)
+        checkPending("bank", "非立减", "18")
+        checkPending("merchant", "同源连买", "20")
+        checkPending("bank", "币种", "20", currency = "USD")
+        checkPending("bank", "收支类型", "20", type = "INCOME")
+        checkPending("bank", "引用越界", "20", ref = "c999")
+        assertEquals(2000L, store.getExpenseById(id)!!.amountMinor)
+        val target = store.getExpenseById(id)!!
+        beforeReply = { store.updateExpense(target.copy(occurredAt = now - 3 * 3_600_000L)) }
+        checkPending("bank", "时间窗", "20")
+        store.updateExpense(target)
+        beforeReply = { store.updateExpense(target.copy(isRefunded = true)) }
+        checkPending("bank", "已冲销", "15", discount = true)
+        store.updateExpense(target)
+        beforeReply = { store.deleteExpense(id) }
+        checkPending("bank", "已删除", "18", discount = true)
+    }
+
+    @Test
+    fun `local reconciliation preserves locks and upgrades only more specific fields`() {
+        val now = 1_798_000_000_000L
+        val target = Expense(amountMinor = 2000, merchant = "微信支付", fundingAccount = "招商银行 *1234",
+            categoryPrimary = "购物", categorySecondary = "", occurredAt = now, createdAt = now, updatedAt = now,
+            matchWindowExpiresAt = now, items = listOf(ExpenseItem("茶")))
+        val source = target.copy(amountMinor = 500, currency = "USD", merchant = "瑞幸咖啡", fundingAccount = "招商银行储蓄卡 *1234",
+            categoryPrimary = "餐饮", categorySecondary = "饮品", occurredAt = 1_700_000_000_000L,
+            purchasePlatform = "微信小程序", orderNo = "order", note = "备注", items = listOf(ExpenseItem("茶", 1, 2000)))
+        val result = ExpenseFieldReconciler.mergeExpenseIntoExpense(target, source, now)
+        assertEquals(target.occurredAt, result.occurredAt)
+        assertEquals(target.amountMinor, result.amountMinor)
+        assertEquals(target.currency, result.currency)
+        assertEquals(source.merchant, result.merchant)
+        assertEquals(source.fundingAccount, result.fundingAccount)
+        assertEquals(source.categorySecondary, result.categorySecondary)
+        assertEquals(source.items, result.items)
+        val locked = target.copy(userLockedFields = ExpenseField.entries.toSet())
+        assertEquals(locked, ExpenseFieldReconciler.mergeExpenseIntoExpense(locked, source, now))
+        val otherCard = source.copy(fundingAccount = "工商银行超长描述储蓄卡 *6789", occurredAt = now - 86_400_000L)
+        val other = ExpenseFieldReconciler.mergeExpenseIntoExpense(target, otherCard, now)
+        assertEquals(target.fundingAccount, other.fundingAccount)
+        assertEquals(otherCard.occurredAt, other.occurredAt)
+        val fromWechat = ExpenseFieldReconciler.mergeExpenseIntoExpense(target.copy(merchant = "微信"), source, now)
+        assertEquals("瑞幸咖啡", fromWechat.merchant)
+    }
+
+    @Test
+    fun `pending refund merge deducts target expense, blocks over-refund or refunded targets, and prevents generic alias poisoning`() = runTest {
+        val store = InMemoryLedgerStore()
+        val reminder = RecordingReminderScheduler()
+        val now = 1_798_000_000_000L
+        val manager = ExpenseManager(store, reminder, clock = { now })
+
+        val expId = store.insertExpense(
+            Expense(
+                amountMinor = 5000, merchant = "淘宝旗舰店", categoryPrimary = "购物", categorySecondary = "日用",
+                occurredAt = now, createdAt = now, updatedAt = now, matchWindowExpiresAt = now + 120_000L
+            )
+        )
+        // 超额待确认退款拒绝合并，不消耗 PENDING_REVIEW
+        val overRefundId = store.insertEvidence(
+            TransactionEvidence(
+                transactionType = TransactionType.INCOME, sourceType = EvidenceSourceType.NOTIFICATION,
+                sourceAppPackage = "com.taobao.taobao", sourceAppName = "淘宝", eventFingerprint = "over-ref",
+                amountMinor = 6000, currency = "CNY", merchant = "淘宝旗舰店", categoryPrimary = "退款",
+                occurredAt = now + 1000L, receivedAt = now + 1000L, matchStatus = EvidenceMatchStatus.PENDING_REVIEW,
+                candidateExpenseIds = listOf(expId)
+            )
+        )
+        assertNull(manager.resolvePendingMerge(overRefundId, expId))
+        assertEquals(EvidenceMatchStatus.PENDING_REVIEW, store.getEvidenceById(overRefundId)!!.matchStatus)
+
+        // 部分退款通过待确认合并 -> 扣减净额 + 取消提醒
+        val partialId = store.insertEvidence(
+            TransactionEvidence(
+                transactionType = TransactionType.INCOME, sourceType = EvidenceSourceType.NOTIFICATION,
+                sourceAppPackage = "com.taobao.taobao", sourceAppName = "淘宝", eventFingerprint = "part-ref",
+                amountMinor = 1500, currency = "CNY", merchant = "淘宝旗舰店", categoryPrimary = "退款",
+                occurredAt = now + 2000L, receivedAt = now + 2000L, matchStatus = EvidenceMatchStatus.PENDING_REVIEW,
+                candidateExpenseIds = listOf(expId)
+            )
+        )
+        val afterPartial = manager.resolvePendingMerge(partialId, expId)!!
+        assertEquals(3500L, afterPartial.amountMinor)
+        assertEquals(1500L, afterPartial.refundedAmountMinor)
+        assertTrue(reminder.cancelled.contains(expId))
+
+        // 合并含泛化商户「财付通」/「招商银行」的账单时，不污染 MERCHANT_ALIAS
+        val coffeeId = store.insertExpense(
+            Expense(
+                amountMinor = 1890, merchant = "瑞幸咖啡", categoryPrimary = "餐饮", categorySecondary = "饮品",
+                occurredAt = now, createdAt = now, updatedAt = now, matchWindowExpiresAt = now
+            )
+        )
+        val genericId = store.insertExpense(
+            Expense(
+                amountMinor = 1890, merchant = "财付通", categoryPrimary = "购物", categorySecondary = "",
+                fundingAccount = "招商银行 *1234", occurredAt = now + 1000L, createdAt = now, updatedAt = now, matchWindowExpiresAt = now
+            )
+        )
+        val merged = manager.mergeTwoExpenses(genericId, coffeeId)!!
+        assertEquals("瑞幸咖啡", merged.merchant)
+        assertTrue(store.getAllMemories().none { it.type == MemoryType.MERCHANT_ALIAS && it.matchKey == "财付通" })
+    }
+
+    @Test
+    fun `refund guards deleted target, multi-day same-app partial refunds, delayed cross-app dedup, and date-only occurred_at`() = runTest {
+        val store = InMemoryLedgerStore()
+        val zone = java.time.ZoneId.systemDefault()
+        val evening = java.time.LocalDateTime.of(2026, 5, 1, 20, 30).atZone(zone).toInstant().toEpochMilli()
+        var now = evening
+        var reply = ""
+        var onDecision: suspend (JSONObject) -> Unit = {}
+        val pipeline = pipeline(store, { now }) { user ->
+            onDecision(user)
+            reply
+        }
+
+        // 1. 仅含月日 "05-01" 的通知保留 postTime（20:30），不误写成中午 12:00
+        reply = decision("CREATE", """{"amount":"100.00","merchant":"淘宝店","occurred_at":"05-01","category_primary":"购物"}""")
+        val created = pipeline.processNotification(
+            RawNotificationInput("com.taobao.taobao", "淘宝", "date-only", evening, "淘宝", "05月01日消费100.00元")
+        ) as PipelineOutcome.CreatedNew
+        assertEquals(evening, store.getExpenseById(created.expenseId)!!.occurredAt)
+
+        // 2. Day 1 退 50 元 -> 净额 50；30 分钟后延迟银行短信同额退款 -> 去重忽略不双扣
+        now = evening + 3600_000L
+        reply = decision("REFUND", """{"tx_type":"INCOME","amount":"50.00","merchant":"淘宝店"}""", ref = "c1")
+        val ref1 = pipeline.processNotification(
+            RawNotificationInput("com.taobao.taobao", "淘宝", "ref-day1", now, "淘宝退款", "退款50.00元成功")
+        ) as PipelineOutcome.RefundApplied
+        assertFalse(ref1.isFullReversal)
+        assertEquals(5000L, store.getExpenseById(created.expenseId)!!.amountMinor)
+
+        val delayedSmsTime = now + 1800_000L
+        now = delayedSmsTime
+        val dupCross = pipeline.processNotification(
+            RawNotificationInput(SmsTransactionReceiver.SMS_VIRTUAL_PACKAGE, "银行短信", "ref-sms-delay", delayedSmsTime,
+                "95555", "您尾号1234储蓄卡收到退款50.00元", sourceType = EvidenceSourceType.SMS)
+        )
+        assertTrue(dupCross is PipelineOutcome.IgnoredNonExpense)
+        assertEquals(5000L, store.getExpenseById(created.expenseId)!!.amountMinor)
+
+        // 3. 3 天后同 App 合法第 2 笔 50 元部分退款 -> 正常全额冲销（不被同源永久误杀）
+        val day4 = evening + 3L * 86_400_000L
+        now = day4
+        val ref2 = pipeline.processNotification(
+            RawNotificationInput("com.taobao.taobao", "淘宝", "ref-day4", day4, "淘宝退款", "第二件商品退款50.00元成功")
+        ) as PipelineOutcome.RefundApplied
+        assertTrue(ref2.isFullReversal)
+        assertTrue(store.getExpenseById(created.expenseId)!!.isRefunded)
+
+        // 4. 退款目标在决策期间被删除 -> 转 PendingReview，不伪造新退款收入
+        val tempId = store.insertExpense(
+            Expense(amountMinor = 3000, merchant = "书店", categoryPrimary = "学习", categorySecondary = "",
+                occurredAt = day4, createdAt = day4, updatedAt = day4, matchWindowExpiresAt = day4)
+        )
+        onDecision = { store.deleteExpense(tempId) }
+        reply = decision("REFUND", """{"tx_type":"INCOME","amount":"30.00","merchant":"书店"}""", ref = "c1")
+        val deletedTargetOutcome = pipeline.processNotification(
+            RawNotificationInput("com.taobao.taobao", "淘宝", "ref-deleted", day4 + 5000L, "退款", "书店退款30.00元")
+        )
+        assertTrue(deletedTargetOutcome is PipelineOutcome.PendingReview)
+        onDecision = {}
+
+        // 5. MERGE 越界 target_ref 降级 PendingReview 时自动回填候选列表，允许用户一键合并
+        val openId = store.insertExpense(
+            Expense(amountMinor = 1890, merchant = "瑞幸咖啡", categoryPrimary = "餐饮", categorySecondary = "饮品",
+                occurredAt = day4 + 6000L, createdAt = day4 + 6000L, updatedAt = day4 + 6000L, matchWindowExpiresAt = day4 + 126_000L)
+        )
+        reply = decision("MERGE", """{"amount":"18.90","merchant":"财付通"}""", ref = "c999")
+        val badRef = pipeline.processNotification(
+            RawNotificationInput("cmb.pb", "招商银行", "bad-ref", day4 + 7000L, "招行", "消费18.90元")
+        ) as PipelineOutcome.PendingReview
+        assertTrue(openId in badRef.candidateIds)
+    }
+
 }

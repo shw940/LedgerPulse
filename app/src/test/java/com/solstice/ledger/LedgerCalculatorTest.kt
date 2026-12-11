@@ -1,6 +1,10 @@
 package com.solstice.ledger
 
+import com.solstice.ledger.core.model.MoneyFormatters
+import com.solstice.ledger.core.model.LedgerTimeFormatters
 import com.solstice.ledger.feature.entry.LedgerCalculator
+import java.time.ZoneOffset
+import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -75,4 +79,28 @@ class LedgerCalculatorTest {
         assertNull(LedgerCalculator.evaluateToMinor("0.3-0.1-0.2"))
         assertNull(LedgerCalculator.evaluateToMinor("1-2"))
     }
+    @Test
+    fun exactAmountsRoundTripIncludingLongBoundariesAndYen() {
+        assertEquals(1L, LedgerCalculator.evaluateToMinor("900719925474099.99-900719925474099.98"))
+        assertEquals(Long.MAX_VALUE, MoneyFormatters.parseMajorToMinor("92,233,720,368,547,758.07"))
+        assertNull(MoneyFormatters.parseMajorToMinor("92233720368547758.08"))
+        assertEquals("−¥92233720368547758.08", MoneyFormatters.formatAmount(Long.MIN_VALUE))
+        assertEquals(-123456L, MoneyFormatters.parseSignedMajorToMinor("−HK$1,234.56"))
+        assertEquals(150000L, MoneyFormatters.parseMajorToMinor("JP¥1500"))
+        assertEquals("1500", LedgerCalculator.formatMinor(150000, "JPY"))
+        assertEquals("1500.50", LedgerCalculator.formatMinor(150050, "JPY"))
+        assertEquals("1500.00", MoneyFormatters.formatPlainNumber(150000))
+    }
+
+    @Test
+    fun inferredTimestampsHandleMidnightLeapDaysAndExplicitDates() {
+        fun parse(raw: String, reference: String) =
+            LedgerTimeFormatters.parseOccurredAtText(raw, Instant.parse(reference).toEpochMilli(), ZoneOffset.UTC)
+                ?.let(Instant::ofEpochMilli)?.toString()
+        assertEquals("2026-12-31T23:57:02Z", parse("23:57:02", "2027-01-01T00:05:00Z"))
+        assertEquals("2027-01-01T00:55:00Z", parse("0:55", "2027-01-01T00:05:00Z"))
+        assertEquals("2024-02-29T12:00:00Z", parse("2-29", "2025-01-01T00:00:00Z"))
+        assertNull(parse("2025-02-29", "2025-03-01T00:00:00Z"))
+    }
+
 }

@@ -158,7 +158,7 @@ internal fun AmountEditSheet(
     onConfirm: (amountMinor: Long, currency: String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val initialText = MoneyFormatters.formatPlainNumber(initialAmountMinor)
+    val initialText = MoneyFormatters.formatPlainNumber(initialAmountMinor, initialCurrency)
     var amountValue by remember {
         mutableStateOf(TextFieldValue(initialText, selection = TextRange(0, initialText.length)))
     }

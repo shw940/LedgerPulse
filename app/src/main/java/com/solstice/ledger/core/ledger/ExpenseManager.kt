@@ -1,12 +1,12 @@
 package com.solstice.ledger.core.ledger
 
-import com.solstice.ledger.core.ai.ExpenseAiAssist
 import com.solstice.ledger.core.model.CategoryTaxonomy
 import com.solstice.ledger.core.model.EvidenceMatchStatus
 import com.solstice.ledger.core.model.Expense
 import com.solstice.ledger.core.model.ExpenseField
 import com.solstice.ledger.core.model.ExpenseItem
 import com.solstice.ledger.core.model.ExpenseItemCodec
+import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.model.TransactionEvidence
 import com.solstice.ledger.core.model.TransactionType
 import com.solstice.ledger.core.store.LedgerStore
@@ -17,11 +17,10 @@ import com.solstice.ledger.core.store.MemoryLearner
  * - 修改账单（自动记录 userLockedFields 锁定人工编辑，并静默取消未发出的 2 分钟提醒）
  * - 删除账单（级联删除凭证并取消提醒）
  * - 待确认凭证处理（合并到候选账单 / 新建独立账单 / 忽略）
- * - 手动合并两笔账单（由 AI 补全字段，迁移所有凭证并移除来源账单）
+ * - 手动合并两笔账单（按字段特异性补全，迁移所有凭证并移除来源账单）
  */
 class ExpenseManager(
     private val store: LedgerStore,
-    private val aiAssist: ExpenseAiAssist,
     private val reminderScheduler: ExpenseReminderScheduler = NoOpReminderScheduler,
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
@@ -102,22 +101,47 @@ class ExpenseManager(
     private suspend fun getPendingEvidence(evidenceId: Long): TransactionEvidence? =
         store.getEvidenceById(evidenceId)?.takeIf { it.matchStatus == EvidenceMatchStatus.PENDING_REVIEW }
 
-    /**
-     * 用户确认将待确认凭证合并到候选账单，由 AI 补全字段。
-     */
     suspend fun resolvePendingMerge(evidenceId: Long, targetExpenseId: Long): Expense? {
-        val evidence = getPendingEvidence(evidenceId) ?: return null
-        val target = store.getExpenseById(targetExpenseId) ?: return null
-        val mergedPayload = aiAssist.mergeIntoExpense(
-            target = target,
-            targetEvidences = store.getEvidencesForExpense(targetExpenseId),
-            incomingEvidences = listOf(evidence)
-        )
-
-        return store.runInTransaction {
+        var appliedRefund = false
+        val merged = store.runInTransaction {
             val pending = getPendingEvidence(evidenceId) ?: return@runInTransaction null
             val current = store.getExpenseById(targetExpenseId) ?: return@runInTransaction null
-            val updated = ExpenseFieldReconciler.applyAiMergedExpense(current, mergedPayload, clock())
+            if (current.isRefunded) return@runInTransaction null
+            val now = clock()
+            val isRefundEvidence = pending.transactionType == TransactionType.INCOME && pending.categoryPrimary == "退款"
+            if (isRefundEvidence && current.transactionType == TransactionType.EXPENSE) {
+                if (current.currency != pending.currency || pending.amountMinor <= 0L || pending.amountMinor > current.amountMinor) {
+                    return@runInTransaction null
+                }
+                val full = pending.amountMinor == current.amountMinor
+                val formatted = MoneyFormatters.formatAmount(pending.amountMinor, pending.currency)
+                val description = if (full) "已全额退款冲销 $formatted" else "已部分退款 $formatted"
+                val updatedNote = if (ExpenseField.NOTE in current.userLockedFields) {
+                    current.note
+                } else {
+                    listOf(current.note.trim(), description).filter { it.isNotBlank() }.distinct().joinToString("；")
+                }
+                val updated = current.copy(
+                    amountMinor = if (full) current.amountMinor else current.amountMinor - pending.amountMinor,
+                    isRefunded = full,
+                    refundedAmountMinor = current.refundedAmountMinor + pending.amountMinor,
+                    note = updatedNote,
+                    updatedAt = now,
+                    reminderHandled = full || current.reminderHandled
+                )
+                store.updateExpense(updated)
+                store.updateEvidence(
+                    pending.copy(
+                        expenseId = targetExpenseId,
+                        matchStatus = EvidenceMatchStatus.MATCHED,
+                        candidateExpenseIds = emptyList(),
+                        aiReason = "用户确认退款归属并抵扣原账单"
+                    )
+                )
+                appliedRefund = true
+                return@runInTransaction updated
+            }
+            val updated = ExpenseFieldReconciler.mergeEvidenceIntoExpense(current, pending, now)
             store.updateExpense(updated)
             store.updateEvidence(
                 pending.copy(
@@ -133,7 +157,9 @@ class ExpenseManager(
                 paymentMethod = pending.fundingAccount.ifBlank { pending.paymentChannel }
             )
             updated
-        }
+        } ?: return null
+        if (appliedRefund) reminderScheduler.cancelReminder(targetExpenseId)
+        return merged
     }
 
     /**
@@ -195,32 +221,24 @@ class ExpenseManager(
         )
     }
 
-    /**
-     * 手动合并两笔账单兜底（例如某条通知超过 2 分钟后才到达被建为新单）：
-     * 将 sourceExpenseId 的全部凭证迁移到 targetExpenseId，由 AI 补全目标账单未锁定字段并删除来源账单。
-     */
     suspend fun mergeTwoExpenses(sourceExpenseId: Long, targetExpenseId: Long): Expense? {
         if (sourceExpenseId == targetExpenseId) return null
-        store.getExpenseById(sourceExpenseId) ?: return null
-        val target = store.getExpenseById(targetExpenseId) ?: return null
-        val evidences = store.getEvidencesForExpenses(listOf(sourceExpenseId, targetExpenseId))
-        val sourceEvidences = evidences[sourceExpenseId].orEmpty()
-        val mergedPayload = aiAssist.mergeIntoExpense(
-            target = target,
-            targetEvidences = evidences[targetExpenseId].orEmpty(),
-            incomingEvidences = sourceEvidences
-        )
-
         val merged = store.runInTransaction {
-            store.getExpenseById(sourceExpenseId) ?: return@runInTransaction null
-            val current = store.getExpenseById(targetExpenseId) ?: return@runInTransaction null
-            val updated = ExpenseFieldReconciler.applyAiMergedExpense(current, mergedPayload, clock())
+            val source = store.getExpenseById(sourceExpenseId) ?: return@runInTransaction null
+            val target = store.getExpenseById(targetExpenseId) ?: return@runInTransaction null
+            if (source.isRefunded || target.isRefunded) return@runInTransaction null
+            val sourceEvidences = store.getEvidencesForExpense(sourceExpenseId)
+            val now = clock()
+            val mergedFields = ExpenseFieldReconciler.mergeExpenseIntoExpense(target, source, now)
+            val updated = sourceEvidences.fold(mergedFields) { expense, evidence ->
+                ExpenseFieldReconciler.mergeEvidenceIntoExpense(expense, evidence, now)
+            }
             store.updateExpense(updated)
             store.reassignEvidences(sourceExpenseId, targetExpenseId)
             store.deleteExpense(sourceExpenseId)
             memoryLearner.learnFromMerge(
                 canonicalExpense = updated,
-                aliasCandidates = sourceEvidences.map { it.merchant },
+                aliasCandidates = listOf(source.merchant, target.merchant) + sourceEvidences.map { it.merchant },
                 paymentMethod = updated.paymentMethodDisplay()
             )
             updated

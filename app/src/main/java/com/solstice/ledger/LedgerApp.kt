@@ -13,7 +13,7 @@ import com.solstice.ledger.core.store.LedgerDatabase
 import com.solstice.ledger.core.store.LedgerStore
 import com.solstice.ledger.core.store.RoomLedgerStore
 import com.solstice.ledger.core.store.SettingsRepository
-import com.solstice.ledger.feature.autocapture.DeepSeekAccountingAgent
+import com.solstice.ledger.feature.autocapture.NotificationDecisionEngine
 import com.solstice.ledger.feature.autocapture.TransactionPipeline
 import com.solstice.ledger.feature.importing.BatchAiExtractor
 import com.solstice.ledger.feature.importing.BatchImportEngine
@@ -60,7 +60,8 @@ class LedgerApp : Application() {
         aiTransport = aiClient
         expenseAiAssist = ExpenseAiAssistImpl(
             transport = aiClient,
-            settingsProvider = { settingsRepository.current }
+            settingsProvider = { settingsRepository.current },
+            memoriesProvider = { store.getAllMemories() }
         )
         val batchExtractor = BatchAiExtractor(
             transport = aiClient,
@@ -80,22 +81,20 @@ class LedgerApp : Application() {
             }
         )
 
-        val accountingAgent = DeepSeekAccountingAgent(
-            chatClient = aiClient,
-            store = store,
+        val decisionEngine = NotificationDecisionEngine(
+            transport = aiClient,
             settingsProvider = { settingsRepository.current }
         )
 
         pipeline = TransactionPipeline(
             store = store,
-            agent = accountingAgent,
+            decisionEngine = decisionEngine,
             settingsProvider = { settingsRepository.current },
             reminderScheduler = reminderScheduler
         )
 
         expenseManager = ExpenseManager(
             store = store,
-            aiAssist = expenseAiAssist,
             reminderScheduler = reminderScheduler
         )
 
