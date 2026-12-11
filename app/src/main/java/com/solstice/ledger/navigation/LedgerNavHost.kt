@@ -6,7 +6,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -61,12 +64,19 @@ import com.solstice.ledger.feature.home.RecordedExpenseEvent
 import com.solstice.ledger.feature.importing.BatchImportScreen
 import com.solstice.ledger.feature.onboarding.OnboardingScreen
 import com.solstice.ledger.feature.search.SearchScreen
-import com.solstice.ledger.feature.settings.SettingsScreen
+import com.solstice.ledger.feature.settings.AboutSettingsScreen
+import com.solstice.ledger.feature.settings.AiModelSettingsScreen
+import com.solstice.ledger.feature.settings.AppearanceSettingsScreen
+import com.solstice.ledger.feature.settings.AutoCaptureSettingsScreen
+import com.solstice.ledger.feature.settings.MemorySettingsScreen
+import com.solstice.ledger.feature.settings.MonitoredAppsSettingsScreen
+import com.solstice.ledger.feature.settings.SettingsHomeScreen
 import com.solstice.ledger.feature.stats.StatsScreen
 import com.solstice.ledger.feature.update.AppUpdateInstaller
 import com.solstice.ledger.feature.update.AppUpdateManager
 import com.solstice.ledger.feature.update.AppUpdateSheet
 import com.solstice.ledger.service.PermissionStatus
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private object Routes {
@@ -74,6 +84,12 @@ private object Routes {
     const val HOME = "home"
     const val STATS = "stats"
     const val SETTINGS = "settings"
+    const val SETTINGS_AUTO_CAPTURE = "settings/auto_capture"
+    const val SETTINGS_MONITORED_APPS = "settings/monitored_apps"
+    const val SETTINGS_AI_MODEL = "settings/ai_model"
+    const val SETTINGS_MEMORY = "settings/memory"
+    const val SETTINGS_APPEARANCE = "settings/appearance"
+    const val SETTINGS_ABOUT = "settings/about"
     const val SEARCH = "search"
     const val BATCH_IMPORT = "batch_import"
     const val DETAIL = "detail/{expenseId}"
@@ -95,7 +111,7 @@ internal fun LedgerAppRoot(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val updateSnackbarHostState = remember { SnackbarHostState() }
+    val appSnackbarHostState = remember { SnackbarHostState() }
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -115,6 +131,8 @@ internal fun LedgerAppRoot(
     val badgeRelease by app.updateManager.badgeRelease.collectAsStateWithLifecycle()
     val expensesOrNull by remember { app.store.observeExpenses() }
         .collectAsStateWithLifecycle(initialValue = null)
+    val memories by remember { app.store.observeMemories() }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
     val pendingEvidences by remember { app.store.observePendingEvidences() }
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val failedItems by remember { app.store.observeFailedNotifications() }
@@ -123,6 +141,21 @@ internal fun LedgerAppRoot(
     val waitingOnboardingCheck = !settings.onboardingCompleted &&
         !settings.modelConfig.isConfigured && loadedExpenses == null
     val navReady = currentRoute != null && currentRoute != Routes.ONBOARDING
+
+    var noticeJob by remember { mutableStateOf<Job?>(null) }
+    val showNotice: (String) -> Unit = { message ->
+        noticeJob?.cancel()
+        noticeJob = scope.launch {
+            appSnackbarHostState.currentSnackbarData?.dismiss()
+            appSnackbarHostState.showSnackbar(message)
+        }
+    }
+
+    fun popBackFrom(expectedRoute: String) {
+        if (navController.currentDestination?.route == expectedRoute) {
+            navController.popBackStack()
+        }
+    }
 
     LaunchedEffect(navReady, sharedImageUris, currentRoute) {
         if (navReady && sharedImageUris.isNotEmpty() && currentRoute != Routes.ADD) {
@@ -134,7 +167,10 @@ internal fun LedgerAppRoot(
     }
     LaunchedEffect(navReady, sharedImportFileUris) {
         if (navReady && sharedImportFileUris.isNotEmpty()) {
-            navController.navigate(Routes.BATCH_IMPORT) { launchSingleTop = true }
+            navController.navigate(Routes.BATCH_IMPORT) {
+                popUpTo(Routes.BATCH_IMPORT) { inclusive = false }
+                launchSingleTop = true
+            }
         }
     }
     LaunchedEffect(navReady, openScreenshotCapture) {
@@ -167,7 +203,7 @@ internal fun LedgerAppRoot(
     }
     LaunchedEffect(app.updateManager) {
         app.updateManager.readySnackbarEvents.collect { release ->
-            val result = updateSnackbarHostState.showSnackbar(
+            val result = appSnackbarHostState.showSnackbar(
                 message = "清记 ${release.displayTag} 已下载完成",
                 actionLabel = "立即安装",
                 duration = SnackbarDuration.Long
@@ -290,11 +326,7 @@ internal fun LedgerAppRoot(
                             onOpenSearch = { navController.navigate(Routes.SEARCH) { launchSingleTop = true } },
                             onOpenListenerPermission = { showPermissionSheet = true },
                             onOpenMonitoredApps = {
-                                navController.navigate(Routes.SETTINGS) {
-                                    popUpTo(Routes.HOME) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
+                                navController.navigate(Routes.SETTINGS_MONITORED_APPS) { launchSingleTop = true }
                             },
                             onMergePending = { evidenceId, targetId ->
                                 app.expenseManager.resolvePendingMerge(evidenceId, targetId)
@@ -341,27 +373,105 @@ internal fun LedgerAppRoot(
                     }
 
                     composable(Routes.SETTINGS) {
-                        val memories by remember { app.store.observeMemories() }
-                            .collectAsStateWithLifecycle(initialValue = emptyList())
-
-                        SettingsScreen(
-                            installedAppSource = app.installedAppSource,
-                            settingsRepository = app.settingsRepository,
+                        SettingsHomeScreen(
                             settings = settings,
                             permissionStatus = permissionStatus,
-                            memories = memories,
-                            onDeleteMemory = { id -> app.store.deleteMemory(id) },
-                            onClearMemories = { app.store.clearAllMemories() },
-                            onRefreshPermissions = onRefreshPermissions,
+                            memoryCount = memories.size,
+                            updateState = updateState,
+                            badgeRelease = badgeRelease,
                             onOpenPermissionSheet = { showPermissionSheet = true },
-                            onUpdateSettings = { transform -> app.settingsRepository.update(transform) },
-                            onFetchModels = { config -> app.aiTransport.fetchModels(config) },
-                            onTestMultimodalConnection = { config -> app.aiTransport.testMultimodalConnection(config) },
-                            modifier = topLevelModifier,
-                            expenses = expenses,
+                            onOpenAutoCapture = {
+                                navController.navigate(Routes.SETTINGS_AUTO_CAPTURE) { launchSingleTop = true }
+                            },
+                            onOpenMonitoredApps = {
+                                navController.navigate(Routes.SETTINGS_MONITORED_APPS) { launchSingleTop = true }
+                            },
+                            onOpenAiModel = {
+                                navController.navigate(Routes.SETTINGS_AI_MODEL) { launchSingleTop = true }
+                            },
+                            onOpenMemory = {
+                                navController.navigate(Routes.SETTINGS_MEMORY) { launchSingleTop = true }
+                            },
+                            onOpenAppearance = {
+                                navController.navigate(Routes.SETTINGS_APPEARANCE) { launchSingleTop = true }
+                            },
+                            onOpenAbout = {
+                                navController.navigate(Routes.SETTINGS_ABOUT) { launchSingleTop = true }
+                            },
                             onOpenBatchImport = {
                                 navController.navigate(Routes.BATCH_IMPORT) { launchSingleTop = true }
                             },
+                            modifier = topLevelModifier
+                        )
+                    }
+
+                    composable(Routes.SETTINGS_AUTO_CAPTURE) {
+                        AutoCaptureSettingsScreen(
+                            settings = settings,
+                            permissionStatus = permissionStatus,
+                            onRefreshPermissions = onRefreshPermissions,
+                            onOpenPermissionSheet = { showPermissionSheet = true },
+                            onOpenMonitoredApps = {
+                                navController.navigate(Routes.SETTINGS_MONITORED_APPS) { launchSingleTop = true }
+                            },
+                            onUpdateSettings = { transform -> app.settingsRepository.update(transform) },
+                            onNotice = showNotice,
+                            onBack = { popBackFrom(Routes.SETTINGS_AUTO_CAPTURE) }
+                        )
+                    }
+
+                    composable(Routes.SETTINGS_MONITORED_APPS) {
+                        MonitoredAppsSettingsScreen(
+                            installedAppSource = app.installedAppSource,
+                            settingsRepository = app.settingsRepository,
+                            selectedPackages = settings.monitoredPackages,
+                            onTogglePackage = { pkg, enabled ->
+                                app.settingsRepository.update { cur ->
+                                    val next = if (enabled) cur.monitoredPackages + pkg else cur.monitoredPackages - pkg
+                                    cur.copy(monitoredPackages = next)
+                                }
+                            },
+                            onBack = { popBackFrom(Routes.SETTINGS_MONITORED_APPS) }
+                        )
+                    }
+
+                    composable(Routes.SETTINGS_AI_MODEL) {
+                        AiModelSettingsScreen(
+                            settings = settings,
+                            onUpdateSettings = { transform -> app.settingsRepository.update(transform) },
+                            onFetchModels = { config -> app.aiTransport.fetchModels(config) },
+                            onTestMultimodalConnection = { config -> app.aiTransport.testMultimodalConnection(config) },
+                            onNotice = showNotice,
+                            onBack = { popBackFrom(Routes.SETTINGS_AI_MODEL) }
+                        )
+                    }
+
+                    composable(Routes.SETTINGS_MEMORY) {
+                        MemorySettingsScreen(
+                            memories = memories,
+                            onDeleteMemory = { id -> scope.launch { app.store.deleteMemory(id) } },
+                            onClearMemories = {
+                                scope.launch {
+                                    app.store.clearAllMemories()
+                                    showNotice("已清空记账记忆")
+                                }
+                            },
+                            onBack = { popBackFrom(Routes.SETTINGS_MEMORY) }
+                        )
+                    }
+
+                    composable(Routes.SETTINGS_APPEARANCE) {
+                        AppearanceSettingsScreen(
+                            selectedPalette = settings.themePalette,
+                            onSelectPalette = { palette -> app.settingsRepository.update { it.copy(themePalette = palette) } },
+                            onBack = { popBackFrom(Routes.SETTINGS_APPEARANCE) }
+                        )
+                    }
+
+                    composable(Routes.SETTINGS_ABOUT) {
+                        AboutSettingsScreen(
+                            expenses = expenses,
+                            includePreRelease = settings.includePreReleaseUpdates,
                             updateState = updateState,
                             badgeRelease = badgeRelease,
                             onCheckUpdate = { app.updateManager.checkForUpdate(manual = true) },
@@ -369,7 +479,8 @@ internal fun LedgerAppRoot(
                             onTogglePreRelease = { enabled ->
                                 app.settingsRepository.update { it.copy(includePreReleaseUpdates = enabled) }
                                 app.updateManager.onPreReleaseChannelChanged(enabled)
-                            }
+                            },
+                            onBack = { popBackFrom(Routes.SETTINGS_ABOUT) }
                         )
                     }
 
@@ -380,10 +491,7 @@ internal fun LedgerAppRoot(
                             onClearIncomingFiles = shellViewModel::clearSharedImportFileUris,
                             engine = app.batchImportEngine,
                             onOpenModelConfig = {
-                                navController.navigate(Routes.SETTINGS) {
-                                    popUpTo(Routes.HOME) { saveState = true }
-                                    launchSingleTop = true
-                                }
+                                navController.navigate(Routes.SETTINGS_AI_MODEL) { launchSingleTop = true }
                             },
                             onBack = { navController.popBackStack() },
                             onImportCommitted = { result ->
@@ -636,19 +744,13 @@ internal fun LedgerAppRoot(
                                 app.updateManager.dismissSheet()
                             }
                             AppUpdateManager.InstallTriggerOutcome.PermissionRequested -> {
-                                scope.launch {
-                                    updateSnackbarHostState.showSnackbar("请开启「安装未知应用」后返回继续安装")
-                                }
+                                showNotice("请开启「安装未知应用」后返回继续安装")
                             }
                             AppUpdateManager.InstallTriggerOutcome.FileMissing -> {
-                                scope.launch {
-                                    updateSnackbarHostState.showSnackbar("安装包缓存已失效，请重新下载")
-                                }
+                                showNotice("安装包缓存已失效，请重新下载")
                             }
                             is AppUpdateManager.InstallTriggerOutcome.Failed -> {
-                                scope.launch {
-                                    updateSnackbarHostState.showSnackbar(outcome.reason)
-                                }
+                                showNotice(outcome.reason)
                             }
                         }
                     },
@@ -659,12 +761,16 @@ internal fun LedgerAppRoot(
                 )
             }
 
+            val bottomNavBarHeight = if (isTopLevelRoute) 80.dp else 0.dp
             SnackbarHost(
-                hostState = updateSnackbarHostState,
+                hostState = appSnackbarHostState,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = if (isTopLevelRoute) 88.dp else 16.dp)
+                    .padding(bottom = bottomNavBarHeight)
+                    .consumeWindowInsets(PaddingValues(bottom = bottomNavBarHeight))
+                    .imePadding()
+                    .padding(bottom = if (isTopLevelRoute) 8.dp else 16.dp)
             )
         }
     }

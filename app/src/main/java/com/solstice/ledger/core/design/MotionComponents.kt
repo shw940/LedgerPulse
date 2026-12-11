@@ -107,7 +107,7 @@ fun Modifier.pressScaleEffect(
     }
 }
 
-/** 共享轴 X：前进时新页从右侧滑入、旧页向左淡出；后退反之。设置二级页与首次引导共用。 */
+/** 共享轴 X：前进时新页从右侧滑入、旧页向左淡出；后退反之。首次引导步骤切换使用。 */
 internal fun sharedAxisX(forward: Boolean, slideDistance: Int): ContentTransform {
     val direction = if (forward) 1 else -1
     return (

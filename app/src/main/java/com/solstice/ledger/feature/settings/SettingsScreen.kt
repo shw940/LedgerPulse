@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -29,10 +28,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -66,8 +69,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -79,8 +80,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,7 +91,6 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -101,11 +99,9 @@ import com.solstice.ledger.core.apps.InstalledAppSource
 import com.solstice.ledger.core.design.AiModelConfigForm
 import com.solstice.ledger.core.design.AutoCapturePermissionGroup
 import com.solstice.ledger.core.design.SettingsSectionLabel
-import com.solstice.ledger.core.design.SharedAxisSlide
 import com.solstice.ledger.core.design.aiModelSummary
 import com.solstice.ledger.core.design.monitoredAppsContent
 import com.solstice.ledger.core.design.rememberMonitoredAppsState
-import com.solstice.ledger.core.design.sharedAxisX
 import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.core.design.theme.previewSwatchFor
 import com.solstice.ledger.core.model.AiEndpointConfig
@@ -123,176 +119,6 @@ import com.solstice.ledger.service.KeepAliveService
 import com.solstice.ledger.service.NotificationPermissionHelper
 import com.solstice.ledger.service.PermissionStatus
 import kotlin.math.roundToInt
-import kotlinx.coroutines.launch
-
-/** 设置内部的二级页（状态导航，不进 NavHost） */
-enum class SettingsPage(val title: String) {
-    HOME("设置"),
-    AUTO_CAPTURE("自动记账"),
-    MONITORED_APPS("监听应用"),
-    AI_MODEL("AI 模型"),
-    MEMORY("记账记忆"),
-    APPEARANCE("外观"),
-    ABOUT("关于");
-
-    val parent: SettingsPage
-        get() = when (this) {
-            MONITORED_APPS -> AUTO_CAPTURE
-            else -> HOME
-        }
-}
-
-/**
- * 设置：首页为入口列表（右侧摘要），点击进入各二级页。
- * 二级页前进/后退使用共享轴 X 转场，系统返回键回到入口列表。
- * SnackbarHost 挂在最外层 Scaffold，二级页滚动或切换都不会把提示带走。
- */
-@Composable
-fun SettingsScreen(
-    installedAppSource: InstalledAppSource,
-    settingsRepository: SettingsRepository,
-    settings: AiSettings,
-    permissionStatus: PermissionStatus,
-    memories: List<UserMemory>,
-    onDeleteMemory: suspend (Long) -> Unit,
-    onClearMemories: suspend () -> Unit,
-    onRefreshPermissions: () -> Unit,
-    onOpenPermissionSheet: () -> Unit,
-    onUpdateSettings: ((AiSettings) -> AiSettings) -> Unit,
-    onFetchModels: suspend (AiEndpointConfig) -> Result<List<String>>,
-    onTestMultimodalConnection: suspend (AiEndpointConfig) -> Result<String>,
-    modifier: Modifier = Modifier,
-    expenses: List<Expense> = emptyList(),
-    onOpenBatchImport: () -> Unit = {},
-    updateState: AppUpdateUiState = AppUpdateUiState.Idle,
-    badgeRelease: ReleaseInfo? = null,
-    onCheckUpdate: () -> Unit = {},
-    onOpenUpdateSheet: () -> Unit = {},
-    onTogglePreRelease: (Boolean) -> Unit = {}
-) {
-    val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
-    var page by rememberSaveable { mutableStateOf(SettingsPage.HOME) }
-    val slideDistance = with(LocalDensity.current) { SharedAxisSlide.roundToPx() }
-
-    val showNotice: (String) -> Unit = { message ->
-        scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(message)
-        }
-    }
-    val goBack = { page = page.parent }
-
-    BackHandler(enabled = page != SettingsPage.HOME, onBack = goBack)
-
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbarHostState) }
-    ) { innerPadding ->
-        AnimatedContent(
-            targetState = page,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            transitionSpec = {
-                sharedAxisX(forward = targetState.ordinal > initialState.ordinal, slideDistance = slideDistance)
-            },
-            label = "settings_page"
-        ) { target ->
-            when (target) {
-                SettingsPage.HOME -> SettingsHome(
-                    settings = settings,
-                    permissionStatus = permissionStatus,
-                    memoryCount = memories.size,
-                    updateState = updateState,
-                    badgeRelease = badgeRelease,
-                    onOpenPermissionSheet = onOpenPermissionSheet,
-                    onOpenBatchImport = onOpenBatchImport,
-                    onNavigate = { page = it }
-                )
-
-                SettingsPage.AUTO_CAPTURE -> SettingsPageScaffold(title = target.title, onBack = goBack) {
-                    autoCapturePageContent(
-                        settings = settings,
-                        permissionStatus = permissionStatus,
-                        onRefreshPermissions = onRefreshPermissions,
-                        onOpenPermissionSheet = onOpenPermissionSheet,
-                        onOpenMonitoredApps = { page = SettingsPage.MONITORED_APPS },
-                        onUpdateSettings = onUpdateSettings,
-                        onNotice = showNotice
-                    )
-                }
-
-                SettingsPage.MONITORED_APPS -> {
-                    val appsState = rememberMonitoredAppsState(installedAppSource, settingsRepository)
-                    SettingsPageScaffold(
-                        title = target.title,
-                        onBack = goBack,
-                        itemSpacing = 0.dp
-                    ) {
-                        monitoredAppsContent(
-                            state = appsState,
-                            selected = settings.monitoredPackages,
-                            onTogglePackage = { pkg, enabled ->
-                                onUpdateSettings { cur ->
-                                    val next = if (enabled) cur.monitoredPackages + pkg else cur.monitoredPackages - pkg
-                                    cur.copy(monitoredPackages = next)
-                                }
-                            }
-                        )
-                    }
-                }
-
-                SettingsPage.AI_MODEL -> SettingsPageScaffold(title = target.title, onBack = goBack) {
-                    item(key = "model_form") {
-                        AiModelConfigForm(
-                            settings = settings,
-                            onUpdateSettings = onUpdateSettings,
-                            onFetchModels = onFetchModels,
-                            onTestMultimodalConnection = onTestMultimodalConnection,
-                            onNotice = showNotice
-                        )
-                    }
-                }
-
-                SettingsPage.MEMORY -> MemoryPage(
-                    memories = memories,
-                    onBack = goBack,
-                    onDeleteMemory = { id -> scope.launch { onDeleteMemory(id) } },
-                    onClearMemories = {
-                        scope.launch {
-                            onClearMemories()
-                            showNotice("已清空记账记忆")
-                        }
-                    }
-                )
-
-                SettingsPage.APPEARANCE -> SettingsPageScaffold(title = target.title, onBack = goBack) {
-                    item(key = "palettes") {
-                        ThemePaletteGroup(
-                            selected = settings.themePalette,
-                            onSelect = { palette -> onUpdateSettings { it.copy(themePalette = palette) } }
-                        )
-                    }
-                }
-
-                SettingsPage.ABOUT -> SettingsPageScaffold(title = target.title, onBack = goBack) {
-                    aboutPageContent(
-                        expenses = expenses,
-                        includePreRelease = settings.includePreReleaseUpdates,
-                        updateState = updateState,
-                        badgeRelease = badgeRelease,
-                        onCheckUpdate = onCheckUpdate,
-                        onOpenUpdateSheet = onOpenUpdateSheet,
-                        onTogglePreRelease = onTogglePreRelease
-                    )
-                }
-            }
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------------------------
 // 页面骨架
@@ -303,13 +129,14 @@ fun SettingsScreen(
 private fun SettingsPageScaffold(
     title: String,
     onBack: (() -> Unit)?,
+    modifier: Modifier = Modifier,
     actions: @Composable RowScope.() -> Unit = {},
     itemSpacing: Dp = 16.dp,
     content: LazyListScope.() -> Unit
 ) {
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.surface,
@@ -333,12 +160,20 @@ private fun SettingsPageScaffold(
             )
         }
     ) { innerPadding ->
+        val bottomInset = if (onBack == null) {
+            0.dp
+        } else {
+            WindowInsets.navigationBars
+                .exclude(WindowInsets.ime)
+                .asPaddingValues()
+                .calculateBottomPadding()
+        }
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .imePadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+                .let { if (onBack != null) it.imePadding() else it },
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp + bottomInset),
             verticalArrangement = Arrangement.spacedBy(itemSpacing),
             content = content
         )
@@ -370,15 +205,21 @@ private fun SettingsGroup(content: @Composable () -> Unit) {
 // ---------------------------------------------------------------------------------------------
 
 @Composable
-private fun SettingsHome(
+fun SettingsHomeScreen(
     settings: AiSettings,
     permissionStatus: PermissionStatus,
     memoryCount: Int,
     updateState: AppUpdateUiState,
     badgeRelease: ReleaseInfo?,
     onOpenPermissionSheet: () -> Unit,
+    onOpenAutoCapture: () -> Unit,
+    onOpenMonitoredApps: () -> Unit,
+    onOpenAiModel: () -> Unit,
+    onOpenMemory: () -> Unit,
+    onOpenAppearance: () -> Unit,
+    onOpenAbout: () -> Unit,
     onOpenBatchImport: () -> Unit,
-    onNavigate: (SettingsPage) -> Unit
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val versionName = remember { readVersionName(context) }
@@ -424,7 +265,7 @@ private fun SettingsHome(
         else -> "已开启 · ${settings.monitoredPackages.size} 个应用"
     }
 
-    SettingsPageScaffold(title = SettingsPage.HOME.title, onBack = null, itemSpacing = 0.dp) {
+    SettingsPageScaffold(title = "设置", onBack = null, modifier = modifier, itemSpacing = 0.dp) {
         item(key = "permission_banner") {
             AnimatedVisibility(
                 visible = bannerKind != null,
@@ -449,7 +290,7 @@ private fun SettingsHome(
                         SettingsHomeBanner.MONITORED_APPS -> AlertBanner(
                             message = "还没选择要监听的应用，无法自动记账",
                             actionLabel = "去选择",
-                            onAction = { onNavigate(SettingsPage.MONITORED_APPS) }
+                            onAction = onOpenMonitoredApps
                         )
                     }
                 }
@@ -460,24 +301,24 @@ private fun SettingsHome(
             SettingsGroup {
                 SettingsEntry(
                     icon = Icons.Rounded.NotificationsActive,
-                    title = SettingsPage.AUTO_CAPTURE.title,
+                    title = "自动记账",
                     summary = autoSummary,
                     isAlert = needsCorePermission || needsMonitoredApps,
-                    onClick = { onNavigate(SettingsPage.AUTO_CAPTURE) }
+                    onClick = onOpenAutoCapture
                 )
                 GroupDivider(startIndent = EntryDividerIndent)
                 SettingsEntry(
                     icon = Icons.Rounded.AutoAwesome,
-                    title = SettingsPage.AI_MODEL.title,
+                    title = "AI 模型",
                     summary = aiModelSummary(settings),
-                    onClick = { onNavigate(SettingsPage.AI_MODEL) }
+                    onClick = onOpenAiModel
                 )
                 GroupDivider(startIndent = EntryDividerIndent)
                 SettingsEntry(
                     icon = Icons.Rounded.AutoStories,
-                    title = SettingsPage.MEMORY.title,
+                    title = "记账记忆",
                     summary = if (memoryCount == 0) "暂无" else "$memoryCount 条",
-                    onClick = { onNavigate(SettingsPage.MEMORY) }
+                    onClick = onOpenMemory
                 )
                 GroupDivider(startIndent = EntryDividerIndent)
                 SettingsEntry(
@@ -494,18 +335,18 @@ private fun SettingsHome(
             SettingsGroup {
                 SettingsEntry(
                     icon = Icons.Rounded.Palette,
-                    title = SettingsPage.APPEARANCE.title,
+                    title = "外观",
                     summary = settings.themePalette.label,
-                    onClick = { onNavigate(SettingsPage.APPEARANCE) }
+                    onClick = onOpenAppearance
                 )
                 GroupDivider(startIndent = EntryDividerIndent)
                 SettingsEntry(
                     icon = Icons.Rounded.Info,
-                    title = SettingsPage.ABOUT.title,
+                    title = "关于",
                     summary = aboutSummary,
                     summaryKey = aboutSummaryKey,
                     isHighlight = aboutSummaryKey != "version",
-                    onClick = { onNavigate(SettingsPage.ABOUT) }
+                    onClick = onOpenAbout
                 )
             }
         }
@@ -616,6 +457,30 @@ private fun readVersionName(context: Context): String = runCatching {
 // ---------------------------------------------------------------------------------------------
 // 自动记账
 // ---------------------------------------------------------------------------------------------
+
+@Composable
+fun AutoCaptureSettingsScreen(
+    settings: AiSettings,
+    permissionStatus: PermissionStatus,
+    onRefreshPermissions: () -> Unit,
+    onOpenPermissionSheet: () -> Unit,
+    onOpenMonitoredApps: () -> Unit,
+    onUpdateSettings: ((AiSettings) -> AiSettings) -> Unit,
+    onNotice: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    SettingsPageScaffold(title = "自动记账", onBack = onBack) {
+        autoCapturePageContent(
+            settings = settings,
+            permissionStatus = permissionStatus,
+            onRefreshPermissions = onRefreshPermissions,
+            onOpenPermissionSheet = onOpenPermissionSheet,
+            onOpenMonitoredApps = onOpenMonitoredApps,
+            onUpdateSettings = onUpdateSettings,
+            onNotice = onNotice
+        )
+    }
+}
 
 private fun LazyListScope.autoCapturePageContent(
     settings: AiSettings,
@@ -743,15 +608,59 @@ private fun SwitchRow(
 }
 
 // ---------------------------------------------------------------------------------------------
+// 监听应用与 AI 模型
+// ---------------------------------------------------------------------------------------------
+
+@Composable
+fun MonitoredAppsSettingsScreen(
+    installedAppSource: InstalledAppSource,
+    settingsRepository: SettingsRepository,
+    selectedPackages: Set<String>,
+    onTogglePackage: (String, Boolean) -> Unit,
+    onBack: () -> Unit
+) {
+    val appsState = rememberMonitoredAppsState(installedAppSource, settingsRepository)
+    SettingsPageScaffold(title = "监听应用", onBack = onBack, itemSpacing = 0.dp) {
+        monitoredAppsContent(
+            state = appsState,
+            selected = selectedPackages,
+            onTogglePackage = onTogglePackage
+        )
+    }
+}
+
+@Composable
+fun AiModelSettingsScreen(
+    settings: AiSettings,
+    onUpdateSettings: ((AiSettings) -> AiSettings) -> Unit,
+    onFetchModels: suspend (AiEndpointConfig) -> Result<List<String>>,
+    onTestMultimodalConnection: suspend (AiEndpointConfig) -> Result<String>,
+    onNotice: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    SettingsPageScaffold(title = "AI 模型", onBack = onBack) {
+        item(key = "model_form") {
+            AiModelConfigForm(
+                settings = settings,
+                onUpdateSettings = onUpdateSettings,
+                onFetchModels = onFetchModels,
+                onTestMultimodalConnection = onTestMultimodalConnection,
+                onNotice = onNotice
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // 记账记忆
 // ---------------------------------------------------------------------------------------------
 
 @Composable
-private fun MemoryPage(
+fun MemorySettingsScreen(
     memories: List<UserMemory>,
-    onBack: () -> Unit,
     onDeleteMemory: (Long) -> Unit,
-    onClearMemories: () -> Unit
+    onClearMemories: () -> Unit,
+    onBack: () -> Unit
 ) {
     var confirmClear by remember { mutableStateOf(false) }
     val grouped = remember(memories) {
@@ -764,7 +673,7 @@ private fun MemoryPage(
     val zero = CornerSize(0.dp)
 
     SettingsPageScaffold(
-        title = SettingsPage.MEMORY.title,
+        title = "记账记忆",
         onBack = onBack,
         itemSpacing = 0.dp,
         actions = {
@@ -821,7 +730,10 @@ private fun MemoryPage(
                         )
                 ) {
                     Column {
-                        MemoryRow(memory = mem, onDelete = { onDeleteMemory(mem.id) })
+                        MemoryRow(
+                            memory = mem,
+                            onDelete = { onDeleteMemory(mem.id) }
+                        )
                         if (index < list.lastIndex) GroupDivider()
                     }
                 }
@@ -886,6 +798,19 @@ private fun MemoryRow(memory: UserMemory, onDelete: () -> Unit) {
 // ---------------------------------------------------------------------------------------------
 // 外观
 // ---------------------------------------------------------------------------------------------
+
+@Composable
+fun AppearanceSettingsScreen(
+    selectedPalette: AppThemePalette,
+    onSelectPalette: (AppThemePalette) -> Unit,
+    onBack: () -> Unit
+) {
+    SettingsPageScaffold(title = "外观", onBack = onBack) {
+        item(key = "palettes") {
+            ThemePaletteGroup(selected = selectedPalette, onSelect = onSelectPalette)
+        }
+    }
+}
 
 @Composable
 private fun ThemePaletteGroup(
@@ -974,6 +899,30 @@ private fun ThemePaletteRow(
 // ---------------------------------------------------------------------------------------------
 // 关于
 // ---------------------------------------------------------------------------------------------
+
+@Composable
+fun AboutSettingsScreen(
+    expenses: List<Expense>,
+    includePreRelease: Boolean,
+    updateState: AppUpdateUiState,
+    badgeRelease: ReleaseInfo?,
+    onCheckUpdate: () -> Unit,
+    onOpenUpdateSheet: () -> Unit,
+    onTogglePreRelease: (Boolean) -> Unit,
+    onBack: () -> Unit
+) {
+    SettingsPageScaffold(title = "关于", onBack = onBack) {
+        aboutPageContent(
+            expenses = expenses,
+            includePreRelease = includePreRelease,
+            updateState = updateState,
+            badgeRelease = badgeRelease,
+            onCheckUpdate = onCheckUpdate,
+            onOpenUpdateSheet = onOpenUpdateSheet,
+            onTogglePreRelease = onTogglePreRelease
+        )
+    }
+}
 
 private fun LazyListScope.aboutPageContent(
     expenses: List<Expense>,
