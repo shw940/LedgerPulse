@@ -4,6 +4,7 @@
 build/
 app/build/
 local.properties
+keystore.properties
 .idea/
 .agents/
 *.iml

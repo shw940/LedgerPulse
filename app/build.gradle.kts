@@ -1,8 +1,31 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("com.google.devtools.ksp")
 }
+
+val keystoreProps = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.isFile) {
+        FileInputStream(file).use { load(it) }
+    }
+}
+
+fun signingProp(propKey: String, envKey: String): String? =
+    System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+
+val releaseStorePath = signingProp("storeFile", "LEDGERPULSE_KEYSTORE_PATH")
+val releaseStorePassword = signingProp("storePassword", "LEDGERPULSE_STORE_PASSWORD")
+val releaseKeyAlias = signingProp("keyAlias", "LEDGERPULSE_KEY_ALIAS")
+val releaseKeyPassword = signingProp("keyPassword", "LEDGERPULSE_KEY_PASSWORD")
+val hasReleaseSigning = releaseStorePath != null &&
+    releaseStorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
 
 android {
     namespace = "com.solstice.ledger"
@@ -12,8 +35,8 @@ android {
         applicationId = "com.solstice.ledger"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.3.0-beta.1"
+        versionCode = 5
+        versionName = "1.3.0-beta.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -21,12 +44,23 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            // 沿用 debug 签名，方便本地真机直接覆盖安装测试且保留已有账单数据
-            signingConfig = signingConfigs.getByName("debug")
+            // 仅使用固定正式签名，禁止静默回退 debug 签名导致跨机器覆盖安装报 -7
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -99,6 +99,7 @@ app/src/main/java/com/solstice/ledger/
 ### 环境要求
 - **JDK**：17
 - **Android SDK**：API 34（可通过根目录 `local.properties` 配置 `sdk.dir` 或设置环境变量 `ANDROID_HOME`）
+- **Release 签名**：复制 `keystore.properties.example` 为 `keystore.properties`（已 gitignore）并填入正式密钥库路径与密码，或通过环境变量 `LEDGERPULSE_KEYSTORE_PATH` / `LEDGERPULSE_STORE_PASSWORD` / `LEDGERPULSE_KEY_ALIAS` / `LEDGERPULSE_KEY_PASSWORD` 注入
 
 ### 常用命令
 
