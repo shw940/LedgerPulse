@@ -89,7 +89,7 @@ class BatchAiExtractor(
                     add(RawBatchRecord(
                         status = status, skipReason = row.optNullableString("skip_reason").orEmpty(), transactionType = tx.transactionType,
                         amountMinor = amount, currency = tx.currency, merchant = tx.merchant, categoryPrimary = tx.categoryPrimaryRaw,
-                        categorySecondary = tx.categorySecondaryRaw, items = tx.items, purchasePlatform = tx.purchasePlatform,
+                        categorySecondary = tx.categorySecondaryRaw, itemSummary = tx.itemSummary,
                         paymentMethod = tx.paymentMethod, orderNo = tx.orderNo, occurredAt = tx.occurredAtMillis ?: defaultTime, note = tx.note
                     ))
                 }

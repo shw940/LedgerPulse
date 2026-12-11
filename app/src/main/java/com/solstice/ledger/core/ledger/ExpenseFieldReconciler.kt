@@ -40,7 +40,8 @@ object ExpenseFieldReconciler {
             target = target,
             incoming = target.copy(
                 merchant = evidence.merchant, categoryPrimary = evidence.categoryPrimary, categorySecondary = evidence.categorySecondary,
-                items = evidence.items, purchasePlatform = evidence.purchasePlatform, paymentChannel = evidence.paymentChannel,
+                itemSummary = evidence.itemSummary, legacyItems = evidence.legacyItems,
+                purchasePlatform = evidence.purchasePlatform, paymentChannel = evidence.paymentChannel,
                 fundingAccount = evidence.fundingAccount, orderNo = evidence.orderNo, occurredAt = evidence.occurredAt, note = ""
             ),
             nowMillis = nowMillis,
@@ -67,17 +68,29 @@ object ExpenseFieldReconciler {
         val newMethod = incoming.paymentMethodDisplay().trim()
         val betterCard = paymentScore(newMethod) == 4 && newMethod.length > currentMethod.length &&
             CardLast4Extractor.extract(newMethod) == CardLast4Extractor.extract(currentMethod)
-        val betterItems = incoming.items.size > target.items.size || incoming.items.size == target.items.size &&
-            incoming.items.count { it.unitPriceMinor != null } > target.items.count { it.unitPriceMinor != null }
+        val summaryLocked = ExpenseField.ITEM_SUMMARY in locked
+        val legacyItems = when {
+            summaryLocked || target.legacyItems.isEmpty() && target.itemSummary.isNotBlank() -> target.legacyItems
+            incoming.legacyItems.size > target.legacyItems.size -> incoming.legacyItems
+            incoming.legacyItems.size == target.legacyItems.size &&
+                incoming.legacyItems.count { it.unitPriceMinor != null } > target.legacyItems.count { it.unitPriceMinor != null } -> incoming.legacyItems
+            else -> target.legacyItems
+        }
         val time = incoming.occurredAt
         val incomingMerchant = incoming.merchant.trim()
         return target.copy(
             merchant = if (ExpenseField.MERCHANT !in locked && merchantScore(incomingMerchant) > merchantScore(target.merchant))
                 incomingMerchant else target.merchant,
             categoryPrimary = category.first, categorySecondary = category.second,
-            items = if (ExpenseField.ITEM_SUMMARY !in locked && betterItems) incoming.items else target.items,
+            itemSummary = when {
+                summaryLocked -> target.itemSummary
+                legacyItems.isNotEmpty() -> ""
+                else -> target.itemSummary.ifBlank { incoming.itemSummary.trim() }
+            },
+            legacyItems = legacyItems,
             purchasePlatform = if (ExpenseField.PURCHASE_PLATFORM in locked) target.purchasePlatform else target.purchasePlatform.ifBlank { incoming.purchasePlatform },
-            paymentChannel = if (ExpenseField.PAYMENT_CHANNEL in locked) target.paymentChannel else target.paymentChannel.ifBlank { incoming.paymentChannel },
+            paymentChannel = if (ExpenseField.PAYMENT_CHANNEL in locked || ExpenseField.FUNDING_ACCOUNT in locked)
+                target.paymentChannel else target.paymentChannel.ifBlank { incoming.paymentChannel },
             fundingAccount = if (ExpenseField.FUNDING_ACCOUNT !in locked && (paymentScore(newMethod) > paymentScore(currentMethod) || betterCard))
                 newMethod else target.fundingAccount,
             orderNo = if (ExpenseField.ORDER_NO in locked) target.orderNo else target.orderNo.ifBlank { incoming.orderNo },

@@ -520,14 +520,11 @@ internal fun LedgerAppRoot(
                         ExpenseDetailScreen(
                             expense = expense,
                             otherExpenses = expenses,
-                            customPurchasePlatforms = settings.customPurchasePlatforms,
                             customPaymentMethods = settings.customPaymentMethods,
-                            onAddCustomPlatform = customOptions::addPlatform,
-                            onRemoveCustomPlatform = customOptions::removePlatform,
                             onAddCustomPaymentMethod = customOptions::addPaymentMethod,
                             onRemoveCustomPaymentMethod = customOptions::removePaymentMethod,
                             onBack = { navController.popBackStack() },
-                            onSave = { txType, amountMinor, currency, merchant, p, s, items, platform, method, orderNo, note, occurredAt ->
+                            onSave = { txType, amountMinor, currency, merchant, p, s, itemSummary, method, note, occurredAt ->
                                 app.expenseManager.updateExpense(
                                     expenseId = expenseId,
                                     transactionType = txType,
@@ -536,11 +533,8 @@ internal fun LedgerAppRoot(
                                     merchant = merchant,
                                     categoryPrimary = p,
                                     categorySecondary = s,
-                                    items = items,
-                                    purchasePlatform = platform,
-                                    paymentChannel = "",
+                                    itemSummary = itemSummary,
                                     fundingAccount = method,
-                                    orderNo = orderNo,
                                     note = note,
                                     occurredAt = occurredAt
                                 )
@@ -602,10 +596,7 @@ internal fun LedgerAppRoot(
                         val captureState by captureViewModel.uiState.collectAsStateWithLifecycle()
                         CreateExpenseConfirmScreen(
                             pendingDraft = captureState.pendingDraft,
-                            customPurchasePlatforms = settings.customPurchasePlatforms,
                             customPaymentMethods = settings.customPaymentMethods,
-                            onAddCustomPlatform = customOptions::addPlatform,
-                            onRemoveCustomPlatform = customOptions::removePlatform,
                             onAddCustomPaymentMethod = customOptions::addPaymentMethod,
                             onRemoveCustomPaymentMethod = customOptions::removePaymentMethod,
                             onDraftChange = captureViewModel::updatePendingDraft,
@@ -619,9 +610,7 @@ internal fun LedgerAppRoot(
                                         merchant = finalDraft.merchant,
                                         categoryPrimary = finalDraft.categoryPrimary,
                                         categorySecondary = finalDraft.categorySecondary,
-                                        items = finalDraft.items,
-                                        purchasePlatform = finalDraft.purchasePlatform,
-                                        paymentChannel = finalDraft.paymentChannel,
+                                        itemSummary = finalDraft.itemSummary,
                                         fundingAccount = finalDraft.fundingAccount,
                                         orderNo = finalDraft.orderNo,
                                         note = finalDraft.note,
@@ -636,9 +625,7 @@ internal fun LedgerAppRoot(
                                         merchant = finalDraft.merchant,
                                         categoryPrimary = finalDraft.categoryPrimary,
                                         categorySecondary = finalDraft.categorySecondary,
-                                        items = finalDraft.items,
-                                        purchasePlatform = finalDraft.purchasePlatform,
-                                        paymentChannel = finalDraft.paymentChannel,
+                                        itemSummary = finalDraft.itemSummary,
                                         fundingAccount = finalDraft.fundingAccount,
                                         orderNo = finalDraft.orderNo,
                                         note = finalDraft.note,
@@ -777,14 +764,6 @@ internal fun LedgerAppRoot(
 }
 
 private class CustomOptionCallbacks(private val settingsRepository: SettingsRepository) {
-    fun addPlatform(value: String) = settingsRepository.update {
-        it.copy(customPurchasePlatforms = (it.customPurchasePlatforms + value).distinct())
-    }
-
-    fun removePlatform(value: String) = settingsRepository.update {
-        it.copy(customPurchasePlatforms = it.customPurchasePlatforms.filterNot { option -> option == value })
-    }
-
     fun addPaymentMethod(value: String) = settingsRepository.update {
         it.copy(customPaymentMethods = (it.customPaymentMethods + value).distinct())
     }

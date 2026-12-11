@@ -145,9 +145,8 @@ object BatchDuplicateDetector {
         if (item.merchant.isNotBlank()) score += 3
         if (item.categorySecondary.isNotBlank()) score += 2
         if (item.fundingAccount.isNotBlank()) score += 2
-        if (item.purchasePlatform.isNotBlank()) score += 1
         if (item.orderNo.isNotBlank()) score += 3
-        if (item.items.isNotEmpty()) score += 2
+        if (item.itemSummary.isNotBlank()) score += 2
         if (item.note.isNotBlank()) score += 1
         return score
     }

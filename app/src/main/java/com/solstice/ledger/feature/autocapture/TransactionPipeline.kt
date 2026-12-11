@@ -10,8 +10,6 @@ import com.solstice.ledger.core.model.EvidenceMatchStatus
 import com.solstice.ledger.core.model.EvidenceSourceType
 import com.solstice.ledger.core.model.Expense
 import com.solstice.ledger.core.model.ExpenseField
-import com.solstice.ledger.core.model.ExpenseItem
-import com.solstice.ledger.core.model.ExpenseItemCodec
 import com.solstice.ledger.core.model.FailedNotificationItem
 import com.solstice.ledger.core.ai.RecognitionException
 import com.solstice.ledger.core.ai.TxExtract
@@ -92,9 +90,7 @@ class TransactionPipeline(
         merchant: String,
         categoryPrimary: String,
         categorySecondary: String = "",
-        items: List<ExpenseItem>,
-        purchasePlatform: String = "",
-        paymentChannel: String = "",
+        itemSummary: String = "",
         fundingAccount: String = "",
         orderNo: String = "",
         note: String = "",
@@ -108,7 +104,7 @@ class TransactionPipeline(
             type = transactionType
         )
         val cleanMerchant = merchant.trim().ifBlank { normPrimary }
-        val cleanItems = ExpenseItemCodec.sanitize(items)
+        val summary = itemSummary.trim()
 
         val expenseId = store.insertExpense(
             Expense(
@@ -118,9 +114,7 @@ class TransactionPipeline(
                 merchant = cleanMerchant,
                 categoryPrimary = normPrimary,
                 categorySecondary = normSecondary,
-                items = cleanItems,
-                purchasePlatform = purchasePlatform.trim(),
-                paymentChannel = paymentChannel.trim(),
+                itemSummary = summary,
                 fundingAccount = fundingAccount.trim(),
                 orderNo = orderNo.trim(),
                 note = note.trim(),
@@ -147,9 +141,7 @@ class TransactionPipeline(
                 merchant = cleanMerchant,
                 categoryPrimary = normPrimary,
                 categorySecondary = normSecondary,
-                items = cleanItems,
-                purchasePlatform = purchasePlatform.trim(),
-                paymentChannel = paymentChannel.trim(),
+                itemSummary = summary,
                 fundingAccount = fundingAccount.trim(),
                 orderNo = orderNo.trim(),
                 occurredAt = occurredAt,
@@ -172,9 +164,7 @@ class TransactionPipeline(
         merchant: String,
         categoryPrimary: String,
         categorySecondary: String = "",
-        items: List<ExpenseItem> = emptyList(),
-        purchasePlatform: String = "",
-        paymentChannel: String = "",
+        itemSummary: String = "",
         fundingAccount: String = "",
         orderNo: String = "",
         note: String = "",
@@ -187,7 +177,7 @@ class TransactionPipeline(
             type = transactionType
         )
         val cleanMerchant = merchant.trim().ifBlank { note.trim().ifBlank { normPrimary } }
-        val cleanItems = ExpenseItemCodec.sanitize(items)
+        val summary = itemSummary.trim()
 
         val expenseId = store.insertExpense(
             Expense(
@@ -197,9 +187,7 @@ class TransactionPipeline(
                 merchant = cleanMerchant,
                 categoryPrimary = normPrimary,
                 categorySecondary = normSecondary,
-                items = cleanItems,
-                purchasePlatform = purchasePlatform.trim(),
-                paymentChannel = paymentChannel.trim(),
+                itemSummary = summary,
                 fundingAccount = fundingAccount.trim(),
                 orderNo = orderNo.trim(),
                 note = note.trim(),
@@ -225,9 +213,7 @@ class TransactionPipeline(
                 merchant = cleanMerchant,
                 categoryPrimary = normPrimary,
                 categorySecondary = normSecondary,
-                items = cleanItems,
-                purchasePlatform = purchasePlatform.trim(),
-                paymentChannel = paymentChannel.trim(),
+                itemSummary = summary,
                 fundingAccount = fundingAccount.trim(),
                 orderNo = orderNo.trim(),
                 occurredAt = occurredAt,
@@ -319,8 +305,8 @@ class TransactionPipeline(
                 transactionType = raw.transactionType, sourceType = input.sourceType, sourceAppPackage = input.packageName,
                 sourceAppName = AppCatalog.displayNameFor(input.packageName, input.appName), eventFingerprint = fingerprint,
                 amountMinor = raw.requireAmount(), currency = raw.currency, merchant = raw.merchant,
-                categoryPrimary = raw.categoryPrimaryRaw, categorySecondary = raw.categorySecondaryRaw, items = raw.items,
-                purchasePlatform = raw.purchasePlatform, fundingAccount = raw.paymentMethod, orderNo = raw.orderNo,
+                categoryPrimary = raw.categoryPrimaryRaw, categorySecondary = raw.categorySecondaryRaw, itemSummary = raw.itemSummary,
+                fundingAccount = raw.paymentMethod, orderNo = raw.orderNo,
                 occurredAt = if (raw.occurredAtMillis != null && raw.occurredAtHasTime) raw.occurredAtMillis else input.postTime,
                 receivedAt = now, matchStatus = EvidenceMatchStatus.MATCHED,
                 aiReason = action.reason, recognizerTag = decision.recognizerTag
@@ -471,9 +457,8 @@ class TransactionPipeline(
                 merchant = evidence.merchant.ifBlank { evidence.sourceAppName.ifBlank { evidence.categoryPrimary.ifBlank { "未知商户" } } },
                 categoryPrimary = category.first,
                 categorySecondary = category.second,
-                items = evidence.items,
-                purchasePlatform = evidence.purchasePlatform,
-                paymentChannel = evidence.paymentChannel,
+                itemSummary = evidence.itemSummary,
+                legacyItems = evidence.legacyItems,
                 fundingAccount = evidence.fundingAccount,
                 orderNo = evidence.orderNo,
                 note = initialNote.trim(),

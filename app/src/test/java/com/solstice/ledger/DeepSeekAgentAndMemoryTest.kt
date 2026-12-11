@@ -327,8 +327,6 @@ class DeepSeekAgentAndMemoryTest {
             merchant = "瑞幸咖啡",
             categoryPrimary = "餐饮",
             categorySecondary = "饮品",
-            items = emptyList(),
-            purchasePlatform = "微信小程序",
             fundingAccount = "招商银行储蓄卡 *1234",
             orderNo = "",
             note = "",

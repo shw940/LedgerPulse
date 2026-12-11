@@ -43,7 +43,7 @@ import com.solstice.ledger.core.model.PendingExpenseDraft
 
 /**
  * 新建记账第 2 步「草稿确认页」（手动记账与识图记账统一入口）：
- * - 复用详情页完全一致的收据头与 4 组只读档案；
+ * - 复用详情页完全一致的收据头与 3 组精简档案；
  * - 所有字段改动仅更新内存草稿，不提前写库；点左上角返回零脏数据；
  * - 点击底部「保存记录」后才真正写入数据库并回流首页。
  */
@@ -51,10 +51,7 @@ import com.solstice.ledger.core.model.PendingExpenseDraft
 @Composable
 fun CreateExpenseConfirmScreen(
     pendingDraft: PendingExpenseDraft?,
-    customPurchasePlatforms: List<String>,
     customPaymentMethods: List<String>,
-    onAddCustomPlatform: (String) -> Unit,
-    onRemoveCustomPlatform: (String) -> Unit,
     onAddCustomPaymentMethod: (String) -> Unit,
     onRemoveCustomPaymentMethod: (String) -> Unit,
     onDraftChange: (PendingExpenseDraft) -> Unit,
@@ -67,7 +64,6 @@ fun CreateExpenseConfirmScreen(
 
     var savedEdit by remember { mutableStateOf<SavedEdit?>(null) }
     var activeEditor by remember { mutableStateOf<DetailEditor?>(null) }
-    var appendEmptyItemRow by remember { mutableStateOf(false) }
     var followUpEditor by remember { mutableStateOf<DetailEditor?>(null) }
     var isSaving by remember { mutableStateOf(false) }
 
@@ -181,10 +177,7 @@ fun CreateExpenseConfirmScreen(
             showCurrencyMenu = activeEditor == DetailEditor.CURRENCY,
             onDismissCurrencyMenu = { activeEditor = null },
             onSelectCurrency = { code -> updateDraft { it.copy(currency = code) } },
-            onOpenEditor = { editor, appendRow ->
-                appendEmptyItemRow = appendRow
-                activeEditor = editor
-            },
+            onOpenEditor = { editor -> activeEditor = editor },
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -199,11 +192,7 @@ fun CreateExpenseConfirmScreen(
             activeEditor = activeEditor,
             editingDraft = detailDraft,
             locked = emptySet(),
-            appendEmptyItemRow = appendEmptyItemRow,
-            customPurchasePlatforms = customPurchasePlatforms,
             customPaymentMethods = customPaymentMethods,
-            onAddCustomPlatform = onAddCustomPlatform,
-            onRemoveCustomPlatform = onRemoveCustomPlatform,
             onAddCustomPaymentMethod = onAddCustomPaymentMethod,
             onRemoveCustomPaymentMethod = onRemoveCustomPaymentMethod,
             onCommit = ::updateDraft,

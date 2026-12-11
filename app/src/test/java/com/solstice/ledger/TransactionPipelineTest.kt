@@ -101,10 +101,11 @@ class TransactionPipelineTest {
             .put("merchant", merchant).put("category_primary", "餐饮").toString())
 
     @Test
-    fun `luckin wechat cmb concurrent notifications merge into single enriched expense with 3 evidences`() = runTest {
+    fun `concurrent wechat and luckin notifications merge and a delayed bank SMS supplies the remembered card`() = runTest {
         val store = InMemoryLedgerStore()
         val reminder = RecordingReminderScheduler()
-        val now = 1_700_000_000_000L
+        var now = 1_700_000_000_000L
+        store.upsertMemory(MemoryType.OWN_CARD_LAST4, "1234", "招行卡 *1234", nowMillis = now)
         val candidateCounts = mutableListOf<Int>()
         val pipeline = pipeline(store, { now }, reminder) { messages ->
             val candidates = messages.getJSONArray("candidates")
@@ -113,12 +114,17 @@ class TransactionPipelineTest {
             val source = messages.getJSONObject("event").getString("package_name")
             val fields = when (source) {
                 "com.lucky.luckyclient" -> """{"amount":"18.90","merchant":"瑞幸咖啡","category_primary":"餐饮",
-                    "items":[{"name":"生椰拿铁","kind":"ITEM","line_amount":"18.90"}]}"""
-                "com.tencent.mm" -> """{"amount":"18.90","merchant":"财付通","payment_method":"微信支付"}"""
-                else -> """{"amount":"18.90","merchant":"财付通-瑞幸","payment_method":"招商银行 *1234"}"""
+                    "item_summary":"生椰拿铁"}"""
+                "com.tencent.mm" -> """{"amount":"18.90","merchant":"瑞幸咖啡"}"""
+                "system.sms" -> """{"amount":"18.90","merchant":"财付通-瑞幸","card_last4":"1234"}"""
+                else -> error("意外来源 $source")
             }
             if (candidates.length() == 0) decision("CREATE", fields)
-            else decision("MERGE", fields, candidates.getJSONObject(0).getString("ref"))
+            else {
+                val candidate = candidates.getJSONObject(0)
+                assertFalse(candidate.has("purchase_platform"))
+                decision("MERGE", fields, candidate.getString("ref"))
+            }
         }
 
         val n1 = RawNotificationInput(
@@ -138,22 +144,28 @@ class TransactionPipelineTest {
             body = "向瑞幸咖啡付款18.90元"
         )
         val n3 = RawNotificationInput(
-            packageName = "cmb.pb",
+            packageName = "system.sms",
             appName = "招商银行",
             notificationKey = "k3",
-            postTime = now + 4_000L,
+            postTime = now + 300_000L,
+            sourceType = EvidenceSourceType.SMS,
             title = "招商银行",
             body = "您尾号1234的储蓄卡在财付通-瑞幸消费18.90元"
         )
 
         val results = listOf(
-            async { pipeline.processNotification(n1) },
             async { pipeline.processNotification(n2) },
-            async { pipeline.processNotification(n3) }
+            async { pipeline.processNotification(n1) }
         ).awaitAll()
+        val beforeSms = store.getAllExpenses().single()
+        assertEquals("生椰拿铁", beforeSms.itemSummary)
+        assertEquals("", beforeSms.paymentMethodDisplay())
+        now = n3.postTime
+        val bank = pipeline.processNotification(n3) as PipelineOutcome.MatchedExisting
+        assertEquals(beforeSms.id, bank.expenseId)
 
         assertEquals(1, results.count { it is PipelineOutcome.CreatedNew })
-        assertEquals(2, results.count { it is PipelineOutcome.MatchedExisting })
+        assertEquals(1, results.count { it is PipelineOutcome.MatchedExisting })
 
         val expenses = store.getAllExpenses()
         assertEquals(1, expenses.size)
@@ -162,13 +174,15 @@ class TransactionPipelineTest {
         assertEquals("瑞幸咖啡", exp.merchant)
         assertEquals("餐饮", exp.categoryPrimary)
         assertEquals("", exp.categorySecondary)
-        assertEquals(listOf(ExpenseItem("生椰拿铁", 1, 1890L)), exp.items)
-        assertEquals("招商银行 *1234", exp.fundingAccount)
+        assertEquals("生椰拿铁", exp.itemSummary)
+        assertEquals("招行卡 *1234", exp.fundingAccount)
         assertEquals(3, exp.evidenceCount)
-        assertEquals(listOf(0, 0, 0, 1, 1), candidateCounts)
+        assertEquals(listOf(0, 0, 1, 1), candidateCounts)
         val evidences = store.getEvidencesForExpense(exp.id).associateBy { it.sourceAppPackage }
         assertEquals(setOf(n1.packageName, n2.packageName, n3.packageName), evidences.keys)
-        assertEquals("微信支付", evidences.getValue(n2.packageName).fundingAccount)
+        assertEquals("生椰拿铁", evidences.getValue(n1.packageName).itemSummary)
+        assertEquals("", evidences.getValue(n2.packageName).fundingAccount)
+        assertEquals(EvidenceSourceType.SMS, evidences.getValue(n3.packageName).sourceType)
 
         // 合并后才调度提醒（在真实 AndroidReminderScheduler 中按 expenseId 去重仅发 1 次）
         assertTrue(reminder.scheduled.isNotEmpty())
@@ -181,12 +195,18 @@ class TransactionPipelineTest {
         val store = InMemoryLedgerStore()
         val reminder = RecordingReminderScheduler()
         val now = 1_700_000_000_000L
-        val pipeline = pipeline(store, { now }, reminder) { createExpense(3488L, "美团") }
+        val pipeline = pipeline(store, { now }, reminder) {
+            decision("CREATE", """{"amount":"34.88","merchant":"美团","item_summary":"双人餐","note":"团购券抵扣5元"}""")
+        }
 
         val res = pipeline.processNotification(
-            RawNotificationInput("com.sankuai.meituan", "美团", "single_1", now, "美团", "向美团付款34.88元")
+            RawNotificationInput("com.sankuai.meituan", "美团", "single_1", now, "美团", "双人餐，团购券抵扣5元，实付34.88元")
         )
         assertTrue(res is PipelineOutcome.CreatedNew)
+        val expense = store.getAllExpenses().single()
+        assertEquals("双人餐", expense.itemSummary)
+        assertEquals("团购券抵扣5元", expense.note)
+        assertEquals(expense.itemSummary, store.getEvidencesForExpense(expense.id).single().itemSummary)
         // 未发生合并时绝不调度提醒
         assertEquals(0, reminder.scheduled.size)
     }
@@ -199,6 +219,8 @@ class TransactionPipelineTest {
             val body = messages.getJSONObject("event").getString("body")
             val fields = """{"amount":"18.90","merchant":"瑞幸咖啡","order_no":"ORD20261209001"}"""
             when {
+                "ORD20261209002" in body -> decision("CREATE",
+                    """{"amount":"18.90","merchant":"瑞幸咖啡","order_no":"ORD20261209002"}""")
                 "支付成功" in body -> decision("CREATE", fields)
                 "ORD20261209001" in body -> {
                     val candidates = messages.getJSONArray("candidates")
@@ -206,7 +228,7 @@ class TransactionPipelineTest {
                         .single { it.optString("order_no") == "ORD20261209001" }
                     decision("MERGE", fields, target.getString("ref"))
                 }
-                else -> createExpense(1890L, "瑞幸咖啡")
+                else -> error("意外的通知内容 $body")
             }
         }
 
@@ -222,23 +244,23 @@ class TransactionPipelineTest {
         )
         assertTrue(r1 is PipelineOutcome.CreatedNew)
 
-        // 模型判为独立消费。
-        now += 121_000L
+        // 同来源、同商户、同金额的第二个订单独立入账。
+        now += 45_000L
         val r2 = pipeline.processNotification(
             RawNotificationInput(
-                packageName = "com.tencent.mm",
-                appName = "微信",
+                packageName = "com.lucky.luckyclient",
+                appName = "瑞幸咖啡",
                 notificationKey = "w2",
                 postTime = now,
-                title = "微信支付",
-                body = "向瑞幸咖啡付款18.90元"
+                title = "瑞幸咖啡",
+                body = "生椰拿铁订单支付成功，实付18.90元，订单号ORD20261209002"
             )
         )
         assertTrue(r2 is PipelineOutcome.CreatedNew)
-        assertEquals(2, store.getAllExpenses().size)
+        assertEquals(setOf("ORD20261209001", "ORD20261209002"), store.getAllExpenses().map { it.orderNo }.toSet())
 
         // 超过 2 分钟但带相同可靠订单号 -> 仍可精确关联第一笔账单
-        now += 60_000L
+        now += 90_000L
         val r3 = pipeline.processNotification(
             RawNotificationInput(
                 packageName = "cmb.pb",
@@ -288,8 +310,7 @@ class TransactionPipelineTest {
             merchant = "请同事喝瑞幸",
             categoryPrimary = "购物",
             categorySecondary = "日用",
-            items = listOf(ExpenseItem("生椰拿铁", 1, 1890L)),
-            paymentChannel = "",
+            itemSummary = "生椰拿铁",
             fundingAccount = "",
             orderNo = "",
             note = "报销项",
@@ -297,7 +318,7 @@ class TransactionPipelineTest {
         )
         assertNotNull(edited)
         assertTrue(edited!!.userLockedFields.containsAll(
-            setOf(ExpenseField.AMOUNT, ExpenseField.MERCHANT, ExpenseField.CATEGORY, ExpenseField.NOTE)
+            setOf(ExpenseField.AMOUNT, ExpenseField.MERCHANT, ExpenseField.CATEGORY, ExpenseField.NOTE, ExpenseField.ITEM_SUMMARY)
         ))
         assertTrue(reminder.cancelled.contains(r1.expenseId))
 
@@ -531,82 +552,101 @@ class TransactionPipelineTest {
             merchant = "瑞幸咖啡",
             categoryPrimary = "餐饮",
             categorySecondary = "饮品",
-            items = listOf(
-                ExpenseItem("双人烧烤套餐", 1, 6800L),
-                ExpenseItem("冰可乐", 2, 400L)
-            ),
-            paymentChannel = "微信支付",
-            fundingAccount = "",
-            orderNo = "",
-            note = "",
+            itemSummary = " 生椰拿铁 ",
+            fundingAccount = "招行卡 *1234",
+            orderNo = "S-001",
+            note = "出差早餐",
             occurredAt = now + 5_000L
         )
         assertEquals(2, store.getAllExpenses().size)
         val screenshotEv = store.getEvidencesForExpense(screenshotExpenseId).single()
         assertEquals(EvidenceSourceType.SCREENSHOT, screenshotEv.sourceType)
-        assertEquals(2, screenshotEv.items.size)
-        assertEquals(6800L, screenshotEv.items[0].unitPriceMinor)
-        assertEquals(2, screenshotEv.items[1].quantity)
+        assertEquals("生椰拿铁", screenshotEv.itemSummary)
+        val expense = store.getExpenseById(screenshotExpenseId)!!
+        assertEquals(screenshotEv.itemSummary, expense.itemSummary)
+        assertEquals("出差早餐", expense.note)
+        assertEquals("S-001", expense.orderNo)
+        assertEquals("招行卡 *1234", expense.paymentMethodDisplay())
     }
 
     @Test
-    fun `expense item codec round trips arrays, supports combo item and stays backward compatible with legacy strings`() {
-        val items = listOf(
-            ExpenseItem(name = "招牌双人套餐（含主食+小吃+饮品）", quantity = 1, unitPriceMinor = 3488L),
-            ExpenseItem(name = "加料卤蛋", quantity = 2, unitPriceMinor = 200L),
-            ExpenseItem(name = "打包袋", quantity = 1, unitPriceMinor = null),
-            ExpenseItem(name = "优惠券", quantity = 1, unitPriceMinor = -500L)
+    fun `manual entry stores the summary on both the bill and its evidence`() = runTest {
+        val store = InMemoryLedgerStore()
+        val pipeline = pipeline(store, { 1_700_000_000_000L }) { error("手动记账无需识别") }
+        val id = pipeline.createManualExpense(
+            amountMinor = 2400, merchant = "出租车", categoryPrimary = "交通",
+            itemSummary = " 打车 ", note = "去车站"
         )
-        val json = ExpenseItemCodec.toJson(items)
-        val decoded = ExpenseItemCodec.fromJson(json)
-        assertEquals(items, decoded)
-        assertEquals("招牌双人套餐（含主食+小吃+饮品） 等4件", ExpenseItemCodec.formatCompactSummary(decoded))
-
-        // 兼容旧版单字符串数据库字段
-        val legacy = ExpenseItemCodec.fromJson("生椰拿铁")
-        assertEquals(listOf(ExpenseItem("生椰拿铁", 1, null)), legacy)
-        assertEquals("生椰拿铁", ExpenseItemCodec.formatCompactSummary(legacy))
+        val expense = store.getExpenseById(id)!!
+        assertEquals("打车", expense.itemSummary)
+        assertEquals("去车站", expense.note)
+        assertEquals("打车", store.getEvidencesForExpense(id).single().toEntity().itemSummary)
     }
 
     @Test
-    fun `agent screenshot and note-only edit preserve the discount and clear zero prices`() = runTest {
+    fun `editing an old receipt preserves its item column, hidden fields and existing locks`() = runTest {
+        val now = 1_700_000_000_000L
+        val store = InMemoryLedgerStore()
+        val manager = ExpenseManager(store, clock = { now })
+        val items = listOf(ExpenseItem("咖啡", 2, 1000L), ExpenseItem("打包袋"), ExpenseItem("优惠券", 1, -500L))
+        val row = Expense(
+            amountMinor = 1500, merchant = "咖啡店", categoryPrimary = "餐饮", categorySecondary = "饮品",
+            occurredAt = now, createdAt = now, updatedAt = now, matchWindowExpiresAt = now
+        ).toEntity().copy(
+            itemSummary = ExpenseItemCodec.toJson(items), purchasePlatform = "微信小程序",
+            paymentChannel = "微信支付", orderNo = " A-001 ", userLockedFieldsCsv = "occurred_at"
+        )
+        val id = store.insertExpense(row.toDomain())
+        manager.updateExpense(
+            expenseId = id, amountMinor = 1450, merchant = row.merchant, categoryPrimary = row.categoryPrimary,
+            categorySecondary = row.categorySecondary, itemSummary = "忽略只读明细的编辑值",
+            fundingAccount = " 微信支付 ", note = "出差早餐", occurredAt = now
+        )
+        val saved = store.getExpenseById(id)!!
+        assertEquals(items, saved.legacyItems)
+        assertEquals("", saved.itemSummary)
+        assertEquals(row.itemSummary, saved.toEntity().itemSummary)
+        assertEquals(row.purchasePlatform, saved.purchasePlatform)
+        assertEquals(row.paymentChannel, saved.paymentChannel)
+        assertEquals("", saved.fundingAccount)
+        assertEquals(row.orderNo, saved.orderNo)
+        assertEquals(1450L, saved.amountMinor)
+        assertEquals("出差早餐", saved.note)
+        assertEquals(setOf(ExpenseField.OCCURRED_AT, ExpenseField.AMOUNT, ExpenseField.NOTE), saved.userLockedFields)
+    }
+
+    @Test
+    fun `explicit edits clear the legacy payment channel and lock only changed fields`() = runTest {
         val store = InMemoryLedgerStore()
         val now = 1_700_000_000_000L
-        val pipeline = pipeline(store, { now }) {
-            decision("CREATE", """
-                {"amount":"15","merchant":"咖啡店","category_primary":"餐饮","items":[
-                 {"name":"咖啡","kind":"ITEM","line_amount":"20"},{"name":"优惠券","kind":"DISCOUNT","line_amount":"5"},
-                 {"name":"赠品","kind":"ITEM","line_amount":0}]}
-            """.trimIndent())
-        }
-        val manager = ExpenseManager(store)
-        val created = pipeline.processNotification(
-            RawNotificationInput("com.tencent.mm", "微信", "discount", now, "微信支付", "向咖啡店付款15.00元")
-        ) as PipelineOutcome.CreatedNew
-        val agentExpense = store.getExpenseById(created.expenseId)!!
-        val id = pipeline.commitScreenshotExpense(
-            amountMinor = 1500, currency = "CNY", merchant = "咖啡店", categoryPrimary = "餐饮",
-            items = listOf(ExpenseItem("咖啡", 1, 2000L), ExpenseItem(" 优惠券 ", 0, -500L),
-                ExpenseItem("赠品", 1, 0L), ExpenseItem("  ", 1, 200L)),
-            occurredAt = 1_700_000_000_000L
+        val id = store.insertExpense(Expense(
+            amountMinor = 1500, merchant = "咖啡店", categoryPrimary = "餐饮", categorySecondary = "",
+            itemSummary = "美式", paymentChannel = "微信支付", orderNo = "A-001",
+            occurredAt = now, createdAt = now, updatedAt = now, matchWindowExpiresAt = now
+        ))
+        val manager = ExpenseManager(store, clock = { now })
+        suspend fun edit(method: String, summary: String, order: String? = null) = manager.updateExpense(
+            expenseId = id, amountMinor = 1500, merchant = "咖啡店", categoryPrimary = "餐饮",
+            itemSummary = summary, fundingAccount = method, orderNo = order, note = "", occurredAt = now
+        )!!
+        val cleared = edit("", " 美式 ", " A-001 ")
+        assertEquals("", cleared.fundingAccount)
+        assertEquals("", cleared.paymentChannel)
+        assertEquals("", cleared.paymentMethodDisplay())
+        assertEquals(setOf(ExpenseField.FUNDING_ACCOUNT), cleared.userLockedFields)
+        val mergedAfterClear = ExpenseFieldReconciler.mergeExpenseIntoExpense(
+            target = cleared,
+            incoming = cleared.copy(paymentChannel = "微信支付", fundingAccount = "", itemSummary = "  生椰拿铁  "),
+            nowMillis = now + 1_000L
         )
-        val expected = listOf(ExpenseItem("咖啡", 1, 2000L), ExpenseItem("优惠券", 1, -500L), ExpenseItem("赠品"))
-        val expense = store.getExpenseById(id)!!
-        assertEquals(expected, agentExpense.items)
-        assertEquals(expected, store.getEvidenceById(created.evidenceId)!!.items)
-        assertEquals(expected, expense.items)
-        assertEquals(expected, store.getEvidencesForExpense(id).single().items)
-
-        manager.updateExpense(
-            expenseId = id, amountMinor = expense.amountMinor, merchant = expense.merchant,
-            categoryPrimary = expense.categoryPrimary, categorySecondary = expense.categorySecondary,
-            items = expense.items, fundingAccount = expense.fundingAccount, orderNo = expense.orderNo,
-            note = "出差早餐", occurredAt = expense.occurredAt
-        )
-        val edited = store.getExpenseById(id)!!
-        assertEquals("出差早餐", edited.note)
-        assertEquals(expected, edited.items)
-        assertEquals(setOf(ExpenseField.NOTE), edited.userLockedFields)
+        assertEquals("", mergedAfterClear.fundingAccount)
+        assertEquals("", mergedAfterClear.paymentChannel)
+        assertEquals("", mergedAfterClear.paymentMethodDisplay())
+        val updated = edit(" 招行卡 *1234 ", "", "")
+        assertEquals("招行卡 *1234", updated.fundingAccount)
+        assertEquals("", updated.itemSummary)
+        assertEquals("", updated.orderNo)
+        assertEquals(setOf(ExpenseField.FUNDING_ACCOUNT, ExpenseField.ITEM_SUMMARY, ExpenseField.ORDER_NO), updated.userLockedFields)
     }
 
     @Test
@@ -615,7 +655,7 @@ class TransactionPipelineTest {
         val now = 1_700_000_000_000L
         val pipeline = pipeline(store, { now }) {
             decision("DEFER",
-                """{"amount":"18.90","merchant":"咖啡店","category_primary":"餐饮"}""")
+                """{"amount":"18.90","merchant":"咖啡店","category_primary":"餐饮","item_summary":"生椰拿铁"}""")
         }
         val manager = ExpenseManager(store, clock = { now })
         suspend fun enqueue(key: String, postTime: Long, body: String): Long {
@@ -631,6 +671,7 @@ class TransactionPipelineTest {
             .awaitAll().filterNotNull().single()
         assertNull(manager.resolvePendingCreateNew(createId))
         assertEquals(target, store.getAllExpenses().single().id)
+        assertEquals("生椰拿铁", store.getExpenseById(target)!!.itemSummary)
 
         val results = List(2) { async { manager.resolvePendingMerge(mergeId, target) } }.awaitAll()
         assertEquals(target, results.filterNotNull().single().id)
@@ -646,6 +687,26 @@ class TransactionPipelineTest {
         assertEquals(EvidenceMatchStatus.IGNORED, ignored.matchStatus)
         assertNull(ignored.expenseId)
         assertTrue(store.observePendingEvidences().first().isEmpty())
+    }
+
+    @Test
+    fun `creating an expense from an old pending receipt retains its detailed items and channel`() = runTest {
+        val now = 1_700_000_000_000L
+        val store = InMemoryLedgerStore()
+        val items = listOf(ExpenseItem("拌面", 2, 1500L), ExpenseItem("折扣", 1, -200L))
+        val oldRow = TransactionEvidence(
+            sourceType = EvidenceSourceType.NOTIFICATION, sourceAppPackage = "shop", sourceAppName = "餐馆",
+            eventFingerprint = "old", amountMinor = 2800, occurredAt = now, receivedAt = now,
+            matchStatus = EvidenceMatchStatus.PENDING_REVIEW
+        ).toEntity().copy(itemSummary = ExpenseItemCodec.toJson(items), paymentChannel = "支付宝")
+        val evidence = oldRow.toDomain()
+        assertEquals(oldRow, evidence.toEntity())
+        val id = store.insertEvidence(evidence)
+        val expenseId = ExpenseManager(store, clock = { now }).resolvePendingCreateNew(id)!!
+        val expense = store.getExpenseById(expenseId)!!
+        assertEquals(items, expense.legacyItems)
+        assertEquals(oldRow.itemSummary, expense.toEntity().itemSummary)
+        assertEquals("支付宝", expense.paymentMethodDisplay())
     }
 
     @Test
@@ -812,10 +873,10 @@ class TransactionPipelineTest {
         val now = 1_798_000_000_000L
         val target = Expense(amountMinor = 2000, merchant = "微信支付", fundingAccount = "招商银行 *1234",
             categoryPrimary = "购物", categorySecondary = "", occurredAt = now, createdAt = now, updatedAt = now,
-            matchWindowExpiresAt = now, items = listOf(ExpenseItem("茶")))
+            matchWindowExpiresAt = now, legacyItems = listOf(ExpenseItem("茶", 2)))
         val source = target.copy(amountMinor = 500, currency = "USD", merchant = "瑞幸咖啡", fundingAccount = "招商银行储蓄卡 *1234",
             categoryPrimary = "餐饮", categorySecondary = "饮品", occurredAt = 1_700_000_000_000L,
-            purchasePlatform = "微信小程序", orderNo = "order", note = "备注", items = listOf(ExpenseItem("茶", 1, 2000)))
+            purchasePlatform = "微信小程序", orderNo = "order", note = "备注", legacyItems = listOf(ExpenseItem("茶", 2, 1000)))
         val result = ExpenseFieldReconciler.mergeExpenseIntoExpense(target, source, now)
         assertEquals(target.occurredAt, result.occurredAt)
         assertEquals(target.amountMinor, result.amountMinor)
@@ -823,7 +884,7 @@ class TransactionPipelineTest {
         assertEquals(source.merchant, result.merchant)
         assertEquals(source.fundingAccount, result.fundingAccount)
         assertEquals(source.categorySecondary, result.categorySecondary)
-        assertEquals(source.items, result.items)
+        assertEquals(source.legacyItems, result.legacyItems)
         val locked = target.copy(userLockedFields = ExpenseField.entries.toSet())
         assertEquals(locked, ExpenseFieldReconciler.mergeExpenseIntoExpense(locked, source, now))
         val otherCard = source.copy(fundingAccount = "工商银行超长描述储蓄卡 *6789", occurredAt = now - 86_400_000L)
@@ -832,6 +893,27 @@ class TransactionPipelineTest {
         assertEquals(otherCard.occurredAt, other.occurredAt)
         val fromWechat = ExpenseFieldReconciler.mergeExpenseIntoExpense(target.copy(merchant = "微信"), source, now)
         assertEquals("瑞幸咖啡", fromWechat.merchant)
+    }
+
+    @Test
+    fun `merging summaries fills empty fields and protects legacy receipts and manual clears`() {
+        val now = 1_700_000_000_000L
+        val blank = Expense(amountMinor = 3000, merchant = "餐馆", categoryPrimary = "餐饮", categorySecondary = "",
+            occurredAt = now, createdAt = now, updatedAt = now, matchWindowExpiresAt = now)
+        val summary = blank.copy(itemSummary = "拌面")
+        val legacy = blank.copy(legacyItems = listOf(ExpenseItem("拌面", 2), ExpenseItem("煎蛋")))
+        fun merge(target: Expense, incoming: Expense) =
+            ExpenseFieldReconciler.mergeExpenseIntoExpense(target, incoming, now)
+        assertEquals(summary, merge(blank, summary))
+        assertEquals(summary, merge(summary, legacy))
+        assertEquals(legacy, merge(blank, legacy))
+        assertEquals(legacy, merge(legacy, summary))
+        val sparse = blank.copy(legacyItems = listOf(ExpenseItem("拌面", 2, 1500L)))
+        assertEquals(legacy, merge(sparse, legacy))
+        assertEquals(legacy, merge(legacy, sparse))
+        val locked = blank.copy(userLockedFields = setOf(ExpenseField.ITEM_SUMMARY))
+        assertEquals(locked, merge(locked, legacy))
+        assertEquals(locked, merge(locked, summary))
     }
 
     @Test

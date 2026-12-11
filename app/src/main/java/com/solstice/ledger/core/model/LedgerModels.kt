@@ -46,7 +46,7 @@ enum class ExpenseField(val key: String, val label: String) {
     AMOUNT("amount", "金额"),
     MERCHANT("merchant", "商户"),
     CATEGORY("category", "分类"),
-    ITEM_SUMMARY("item_summary", "商品明细"),
+    ITEM_SUMMARY("item_summary", "摘要"),
     PURCHASE_PLATFORM("purchase_platform", "购买平台"),
     PAYMENT_CHANNEL("payment_channel", "支付渠道"),
     FUNDING_ACCOUNT("funding_account", "支付方式"),
@@ -71,7 +71,8 @@ data class Expense(
     val merchant: String,
     val categoryPrimary: String,
     val categorySecondary: String,
-    val items: List<ExpenseItem> = emptyList(),
+    val itemSummary: String = "",
+    val legacyItems: List<ExpenseItem> = emptyList(),
     /** 购买平台（下单处：如美团、淘宝、京东、线下门店） */
     val purchasePlatform: String = "",
     /** 兼容旧版通道字段；新版统一以 fundingAccount 表示真实支付方式 */
@@ -101,6 +102,10 @@ data class Expense(
     fun categoryDisplay(): String =
         if (categorySecondary.isNotBlank()) "$categoryPrimary / $categorySecondary" else categoryPrimary
 
+    fun searchableItemTexts(): List<String> =
+        if (legacyItems.isNotEmpty()) legacyItems.map { it.name }
+        else listOfNotNull(itemSummary.trim().takeIf { it.isNotEmpty() })
+
     /** 统一读取支付方式（优先真实资金账户/支付方式，回退旧版支付渠道） */
     fun paymentMethodDisplay(): String = fundingAccount.ifBlank { paymentChannel }
 }
@@ -123,7 +128,8 @@ data class TransactionEvidence(
     val merchant: String = "",
     val categoryPrimary: String = "",
     val categorySecondary: String = "",
-    val items: List<ExpenseItem> = emptyList(),
+    val itemSummary: String = "",
+    val legacyItems: List<ExpenseItem> = emptyList(),
     val purchasePlatform: String = "",
     val paymentChannel: String = "",
     val fundingAccount: String = "",
@@ -134,7 +140,9 @@ data class TransactionEvidence(
     val candidateExpenseIds: List<Long> = emptyList(),
     val aiReason: String = "",
     val recognizerTag: String = "AI"
-)
+) {
+    fun paymentMethodDisplay(): String = fundingAccount.ifBlank { paymentChannel }
+}
 
 /**
  * AI 调用失败时的临时队列记录：
@@ -212,9 +220,8 @@ data class ExtractedTransaction(
     val merchant: String = "",
     val categoryPrimary: String = "",
     val categorySecondary: String = "",
-    val items: List<ExpenseItem> = emptyList(),
-    val purchasePlatform: String = "",
-    val paymentChannel: String = "",
+    val itemSummary: String = "",
+    val note: String = "",
     val fundingAccount: String = "",
     val orderNo: String = "",
     val occurredAt: Long? = null,
@@ -278,12 +285,9 @@ enum class AppThemePalette(val label: String, val subtitle: String) {
 }
 
 /**
- * 默认购买平台与支付方式预设（用户可自由新增自定义项并持久化复用）
+ * 默认支付方式预设（用户可自由新增自定义项并持久化复用）
  */
 object PaymentOptionDefaults {
-    val defaultPurchasePlatforms: List<String> = listOf(
-        "线下门店", "美团", "淘宝", "京东", "拼多多", "抖音", "微信小程序", "饿了么", "App 直购"
-    )
     val defaultPaymentMethods: List<String> = listOf(
         "微信零钱", "支付宝余额", "花呗", "储蓄卡", "信用卡", "云闪付", "现金"
     )
@@ -305,8 +309,6 @@ data class AiSettings(
     val monthlyBudgetMinor: Long = 0L,
     /** 外观配色方案 */
     val themePalette: AppThemePalette = AppThemePalette.FINANCE_BLUE,
-    /** 用户自定义购买平台 */
-    val customPurchasePlatforms: List<String> = emptyList(),
     /** 用户自定义支付方式（如具体银行卡/信用卡名） */
     val customPaymentMethods: List<String> = emptyList(),
     /** 首次启动引导是否已完成（完成或跳过后不再出现） */
@@ -318,9 +320,6 @@ data class AiSettings(
     /** 用户选择「忽略此版本」的 Release Tag（如 v1.2.0），仅抑制自动弹窗 */
     val ignoredUpdateTag: String = ""
 ) {
-    fun allPurchasePlatforms(): List<String> =
-        (PaymentOptionDefaults.defaultPurchasePlatforms + customPurchasePlatforms).distinct()
-
     fun allPaymentMethods(): List<String> =
         (PaymentOptionDefaults.defaultPaymentMethods + customPaymentMethods).distinct()
 

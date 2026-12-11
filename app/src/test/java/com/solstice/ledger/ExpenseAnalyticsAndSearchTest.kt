@@ -2,8 +2,9 @@ package com.solstice.ledger
 
 import com.solstice.ledger.core.model.CategoryTaxonomy
 import com.solstice.ledger.core.model.Expense
-import com.solstice.ledger.core.model.ExpenseItem
 import com.solstice.ledger.core.model.TransactionType
+import com.solstice.ledger.core.store.toDomain
+import com.solstice.ledger.core.store.toEntity
 import com.solstice.ledger.feature.entry.LedgerCalculator
 import com.solstice.ledger.feature.search.ExpenseSearchEngine
 import com.solstice.ledger.feature.search.ExpenseSearchFilter
@@ -31,7 +32,7 @@ class ExpenseAnalyticsAndSearchTest {
         merchant: String,
         primary: String,
         secondary: String,
-        items: List<ExpenseItem> = emptyList(),
+        itemSummary: String = "",
         channel: String = "微信支付",
         account: String = "招商银行 *1234",
         currency: String = "CNY",
@@ -45,7 +46,7 @@ class ExpenseAnalyticsAndSearchTest {
             merchant = merchant,
             categoryPrimary = primary,
             categorySecondary = secondary,
-            items = items,
+            itemSummary = itemSummary,
             paymentChannel = channel,
             fundingAccount = account,
             note = note,
@@ -163,28 +164,37 @@ class ExpenseAnalyticsAndSearchTest {
         val expenses = listOf(
             expenseAt(
                 1, LocalDate.of(2026, 12, 9), 1890, "瑞幸咖啡", "餐饮", "饮品",
-                items = listOf(ExpenseItem("生椰拿铁", 1, 1890L)),
+                itemSummary = "生椰拿铁",
                 channel = "微信支付", account = "招商银行 *1234"
             ),
             expenseAt(
                 2, LocalDate.of(2026, 12, 8), 3488, "美团", "餐饮", "外卖",
-                items = listOf(ExpenseItem("招牌双人套餐", 1, 3488L)),
+                itemSummary = "招牌双人套餐",
                 channel = "支付宝", account = "花呗", note = "加班晚餐"
             ),
             expenseAt(
                 3, LocalDate.of(2026, 11, 20), 6500, "星巴克", "餐饮", "饮品",
-                items = listOf(ExpenseItem("冰美式", 2, 3250L)),
                 channel = "微信支付", account = "工商银行 *8899"
-            )
+            ).toEntity().copy(
+                itemSummary = """[{"name":"冰美式","quantity":2,"unit_price_minor":3250},{"name":"司康"},{"name":"早餐券","unit_price_minor":-500}]""",
+                purchasePlatform = "小程序"
+            ).toDomain()
         )
 
-        // 按商品明细名称搜索
+        // 新摘要、旧 JSON 中的第二/三件商品、旧购买平台与旧支付通道均可检索。
         val byItem = ExpenseSearchEngine.search(
             expenses,
             ExpenseSearchFilter(query = "生椰拿铁"),
             currentMonth = currentMonth
         )
         assertEquals(listOf(1L), byItem.expenses.map { it.id })
+
+        for (query in listOf("司康", "早餐券", "小程序")) {
+            val found = ExpenseSearchEngine.search(expenses, ExpenseSearchFilter(query = query))
+            assertEquals(listOf(3L), found.expenses.map { it.id })
+        }
+        val channelHits = ExpenseSearchEngine.search(expenses, ExpenseSearchFilter(query = "微信支付"))
+        assertEquals(setOf(1L, 3L), channelHits.expenses.map { it.id }.toSet())
 
         // 按备注搜索
         val byNote = ExpenseSearchEngine.search(

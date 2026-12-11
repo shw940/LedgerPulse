@@ -9,7 +9,6 @@ import com.solstice.ledger.core.ai.ResponseFormatMode
 import com.solstice.ledger.core.ai.parseAiJsonObject
 import com.solstice.ledger.core.model.AiEndpointConfig
 import com.solstice.ledger.core.model.AiSettings
-import com.solstice.ledger.core.model.ExpenseItem
 import com.solstice.ledger.core.model.LedgerTimeFormatters
 import com.solstice.ledger.core.model.MemoryType
 import com.solstice.ledger.core.model.UserMemory
@@ -147,14 +146,12 @@ class OpenAiCompatibleClientTest {
     }
 
     @Test
-    fun `screenshots travel in one request and preserve quantities and signed unit prices`() = runTest {
+    fun `screenshots travel in one request and preserve the summary and note separately`() = runTest {
         val client = client {
             200 to chatReply("""
                 {"v":1,"decision":"RECORD","transaction":{"amount":"17.00","merchant":"咖啡店","category_primary":"餐饮",
-                 "category_secondary":"饮品","occurred_at":"12-09 08:45","card_last4":"1234","items":[
-                   {"name":"美式","quantity":2,"kind":"ITEM","line_amount":"21"},
-                   {"name":"打包费","quantity":1,"kind":"FEE","line_amount":"1"},
-                   {"name":"店铺券","quantity":1,"kind":"DISCOUNT","line_amount":"5"}]}}
+                 "category_secondary":"饮品","occurred_at":"12-09 08:45","card_last4":"1234",
+                 "item_summary":"两杯美式","note":"店铺券抵扣5元"}}
             """.trimIndent())
         }
         val assist = ExpenseAiAssistImpl(client, { settings }, {
@@ -169,10 +166,12 @@ class OpenAiCompatibleClientTest {
         assertEquals("text", parts.getJSONObject(0).getString("type"))
         val urls = (1 until parts.length()).map { parts.getJSONObject(it).getJSONObject("image_url").getString("url") }
         assertEquals(listOf("data:image/jpeg;base64,YWJj", "data:image/png;base64,ZGVm"), urls)
-        assertEquals(
-            listOf(ExpenseItem("美式", 2, 1050L), ExpenseItem("打包费", 1, 100L), ExpenseItem("店铺券", 1, -500L)),
-            result.items
-        )
+        val options = JSONObject(parts.getJSONObject(0).getString("text")).getJSONObject("user_options")
+        assertFalse(options.has("purchase_platforms"))
+        val methods = options.getJSONArray("payment_methods")
+        assertEquals(settings.allPaymentMethods(), List(methods.length()) { methods.getString(it) })
+        assertEquals("两杯美式", result.itemSummary)
+        assertEquals("店铺券抵扣5元", result.note)
         assertEquals("咖啡店", result.merchant)
         assertEquals("招行储蓄卡 *1234", result.fundingAccount)
         assertEquals(1536, requestJson().getInt("max_tokens"))
@@ -187,7 +186,7 @@ class OpenAiCompatibleClientTest {
             200 to chatReply("""
                 {"v":1,"records":[
                   {"row_ref":1,"action":"IMPORT","transaction":{"amount":"17","merchant":"街角咖啡","occurred_at":"2026-12-10",
-                   "items":[{"name":"优惠券","kind":"DISCOUNT","quantity":1,"line_amount":"5"}]}},
+                   "item_summary":"冰美式"}},
                   {"row_ref":2,"action":"SKIP","skip_reason":"零钱提现","transaction":{"amount":500}}
                 ]}
             """.trimIndent())
@@ -218,7 +217,7 @@ class OpenAiCompatibleClientTest {
         )
         val (coffee, transfer) = result.records
         assertEquals(1700L, coffee.amountMinor)
-        assertEquals(listOf(ExpenseItem("优惠券", 1, -500L)), coffee.items)
+        assertEquals("冰美式", coffee.itemSummary)
         assertEquals(LedgerTimeFormatters.parseOccurredAtText("2026-12-10"), coffee.occurredAt)
         assertEquals("零钱提现", transfer.skipReason)
         assertEquals(50000L, transfer.amountMinor)
@@ -252,14 +251,14 @@ class OpenAiCompatibleClientTest {
 
     @Test
     fun `json null fields never persist literal null and prefixed brackets do not break batch json`() = runTest {
-        val rawBatch = """[说明] 以下是提取结果：{"v":1,"records":[{"row_ref":1,"action":"IMPORT","transaction":{"amount":12,"currency":null,"merchant":null,"payment_method":"招行卡 *1234","purchase_platform":null,"order_no":null,"note":null}}]}"""
+        val rawBatch = """[说明] 以下是提取结果：{"v":1,"records":[{"row_ref":1,"action":"IMPORT","transaction":{"amount":12,"currency":null,"merchant":null,"payment_method":"招行卡 *1234","item_summary":null,"order_no":null,"note":null}}]}"""
         val parsed = BatchAiExtractor.parseBatchExtractionJson(rawBatch, defaultTime = 1_700_000_000_000L, tag = "test")
         assertEquals(1, parsed.records.size)
         val rec = parsed.records.single()
         assertEquals("CNY", rec.currency)
         assertEquals("", rec.merchant)
         assertEquals("招行卡 *1234", rec.paymentMethod)
-        assertEquals("", rec.purchasePlatform)
+        assertEquals("", rec.itemSummary)
         assertEquals("", rec.orderNo)
         assertEquals("", rec.note)
 
@@ -307,9 +306,9 @@ class OpenAiCompatibleClientTest {
 
     @Test
     fun `JSON numeric amount retains its exact decimal literal on Android`() {
-        val obj = parseAiJsonObject("""{"amount":92233720368547758.07,"items":[{"line_amount":1.89e1}]}""")
+        val obj = parseAiJsonObject("""{"amount":92233720368547758.07,"transaction":{"order_total":1.89e1}}""")
         assertEquals("92233720368547758.07", obj.get("amount"))
-        assertEquals("1.89e1", obj.getJSONArray("items").getJSONObject(0).get("line_amount"))
+        assertEquals("1.89e1", obj.getJSONObject("transaction").get("order_total"))
         assertEquals(Long.MAX_VALUE, com.solstice.ledger.core.model.MoneyFormatters.parseMajorToMinor(obj.getString("amount")))
     }
 

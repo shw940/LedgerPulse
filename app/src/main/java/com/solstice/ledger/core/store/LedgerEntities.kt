@@ -151,34 +151,38 @@ data class UserMemoryEntity(
     @ColumnInfo(name = "updated_at") val updatedAt: Long
 )
 
-fun ExpenseEntity.toDomain(evidenceCount: Int = 1): Expense = Expense(
-    id = id,
-    transactionType = TransactionType.fromName(transactionType),
-    amountMinor = amountMinor,
-    currency = currency,
-    merchant = merchant,
-    categoryPrimary = categoryPrimary,
-    categorySecondary = categorySecondary,
-    items = ExpenseItemCodec.fromJson(itemSummary),
-    purchasePlatform = purchasePlatform,
-    paymentChannel = paymentChannel,
-    fundingAccount = fundingAccount,
-    orderNo = orderNo,
-    note = note,
-    occurredAt = occurredAt,
-    createdAt = createdAt,
-    updatedAt = updatedAt,
-    matchWindowExpiresAt = matchWindowExpiresAt,
-    reminderHandled = reminderHandled,
-    editedByUser = editedByUser,
-    userLockedFields = userLockedFieldsCsv
-        .split(",")
-        .mapNotNull { ExpenseField.fromKey(it.trim()) }
-        .toSet(),
-    isRefunded = isRefunded,
-    refundedAmountMinor = refundedAmountMinor,
-    evidenceCount = evidenceCount
-)
+fun ExpenseEntity.toDomain(evidenceCount: Int = 1): Expense {
+    val decoded = ExpenseItemCodec.decodeColumn(itemSummary)
+    return Expense(
+        id = id,
+        transactionType = TransactionType.fromName(transactionType),
+        amountMinor = amountMinor,
+        currency = currency,
+        merchant = merchant,
+        categoryPrimary = categoryPrimary,
+        categorySecondary = categorySecondary,
+        itemSummary = decoded.summary,
+        legacyItems = decoded.legacyItems,
+        purchasePlatform = purchasePlatform,
+        paymentChannel = paymentChannel,
+        fundingAccount = fundingAccount,
+        orderNo = orderNo,
+        note = note,
+        occurredAt = occurredAt,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+        matchWindowExpiresAt = matchWindowExpiresAt,
+        reminderHandled = reminderHandled,
+        editedByUser = editedByUser,
+        userLockedFields = userLockedFieldsCsv
+            .split(",")
+            .mapNotNull { ExpenseField.fromKey(it.trim()) }
+            .toSet(),
+        isRefunded = isRefunded,
+        refundedAmountMinor = refundedAmountMinor,
+        evidenceCount = evidenceCount
+    )
+}
 
 fun Expense.toEntity(): ExpenseEntity = ExpenseEntity(
     id = id,
@@ -188,7 +192,7 @@ fun Expense.toEntity(): ExpenseEntity = ExpenseEntity(
     merchant = merchant,
     categoryPrimary = categoryPrimary,
     categorySecondary = categorySecondary,
-    itemSummary = ExpenseItemCodec.toJson(items),
+    itemSummary = ExpenseItemCodec.encodeColumn(itemSummary, legacyItems),
     purchasePlatform = purchasePlatform,
     paymentChannel = paymentChannel,
     fundingAccount = fundingAccount,
@@ -205,33 +209,37 @@ fun Expense.toEntity(): ExpenseEntity = ExpenseEntity(
     refundedAmountMinor = refundedAmountMinor
 )
 
-fun TransactionEvidenceEntity.toDomain(): TransactionEvidence = TransactionEvidence(
-    id = id,
-    expenseId = expenseId,
-    transactionType = TransactionType.fromName(transactionType),
-    sourceType = runCatching { EvidenceSourceType.valueOf(sourceType) }.getOrDefault(EvidenceSourceType.NOTIFICATION),
-    sourceAppPackage = sourceAppPackage,
-    sourceAppName = sourceAppName,
-    eventFingerprint = eventFingerprint,
-    amountMinor = amountMinor,
-    currency = currency,
-    merchant = merchant,
-    categoryPrimary = categoryPrimary,
-    categorySecondary = categorySecondary,
-    items = ExpenseItemCodec.fromJson(itemSummary),
-    purchasePlatform = purchasePlatform,
-    paymentChannel = paymentChannel,
-    fundingAccount = fundingAccount,
-    orderNo = orderNo,
-    occurredAt = occurredAt,
-    receivedAt = receivedAt,
-    matchStatus = runCatching { EvidenceMatchStatus.valueOf(matchStatus) }.getOrDefault(EvidenceMatchStatus.CREATED_NEW),
-    candidateExpenseIds = candidateExpenseIdsCsv
-        .split(",")
-        .mapNotNull { it.trim().toLongOrNull() },
-    aiReason = aiReason,
-    recognizerTag = recognizerTag
-)
+fun TransactionEvidenceEntity.toDomain(): TransactionEvidence {
+    val decoded = ExpenseItemCodec.decodeColumn(itemSummary)
+    return TransactionEvidence(
+        id = id,
+        expenseId = expenseId,
+        transactionType = TransactionType.fromName(transactionType),
+        sourceType = runCatching { EvidenceSourceType.valueOf(sourceType) }.getOrDefault(EvidenceSourceType.NOTIFICATION),
+        sourceAppPackage = sourceAppPackage,
+        sourceAppName = sourceAppName,
+        eventFingerprint = eventFingerprint,
+        amountMinor = amountMinor,
+        currency = currency,
+        merchant = merchant,
+        categoryPrimary = categoryPrimary,
+        categorySecondary = categorySecondary,
+        itemSummary = decoded.summary,
+        legacyItems = decoded.legacyItems,
+        purchasePlatform = purchasePlatform,
+        paymentChannel = paymentChannel,
+        fundingAccount = fundingAccount,
+        orderNo = orderNo,
+        occurredAt = occurredAt,
+        receivedAt = receivedAt,
+        matchStatus = runCatching { EvidenceMatchStatus.valueOf(matchStatus) }.getOrDefault(EvidenceMatchStatus.CREATED_NEW),
+        candidateExpenseIds = candidateExpenseIdsCsv
+            .split(",")
+            .mapNotNull { it.trim().toLongOrNull() },
+        aiReason = aiReason,
+        recognizerTag = recognizerTag
+    )
+}
 
 fun TransactionEvidence.toEntity(): TransactionEvidenceEntity = TransactionEvidenceEntity(
     id = id,
@@ -246,7 +254,7 @@ fun TransactionEvidence.toEntity(): TransactionEvidenceEntity = TransactionEvide
     merchant = merchant,
     categoryPrimary = categoryPrimary,
     categorySecondary = categorySecondary,
-    itemSummary = ExpenseItemCodec.toJson(items),
+    itemSummary = ExpenseItemCodec.encodeColumn(itemSummary, legacyItems),
     purchasePlatform = purchasePlatform,
     paymentChannel = paymentChannel,
     fundingAccount = fundingAccount,

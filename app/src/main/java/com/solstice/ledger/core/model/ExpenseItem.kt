@@ -2,7 +2,9 @@ package com.solstice.ledger.core.model
 
 import androidx.compose.runtime.Immutable
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /**
  * 消费商品明细项。
@@ -19,9 +21,11 @@ data class ExpenseItem(
     val isDiscount: Boolean get() = (unitPriceMinor ?: 0L) < 0L
 }
 
-/**
- * ExpenseItem 数组 JSON 编解码器（向下兼容旧版纯文本 item_summary 字符串，升级安装不丢旧数据）。
- */
+data class DecodedItemSummary(
+    val summary: String = "",
+    val legacyItems: List<ExpenseItem> = emptyList()
+)
+
 object ExpenseItemCodec {
 
     fun sanitize(items: List<ExpenseItem>): List<ExpenseItem> = items.mapNotNull { item ->
@@ -36,35 +40,41 @@ object ExpenseItemCodec {
 
     fun toJson(items: List<ExpenseItem>): String = toJsonArray(items).toString()
 
-    fun fromJson(raw: String?): List<ExpenseItem> {
+    fun decodeColumn(raw: String?): DecodedItemSummary {
         val trimmed = raw?.trim().orEmpty()
-        if (trimmed.isBlank() || trimmed == "[]") return emptyList()
+        if (trimmed.isEmpty() || trimmed == "[]") return DecodedItemSummary()
+        val text = DecodedItemSummary(summary = trimmed)
+        if (!trimmed.startsWith("[")) return text
 
-        if (trimmed.startsWith("[")) {
-            return runCatching { fromJsonArray(JSONArray(trimmed)) }
-                .getOrElse { listOf(ExpenseItem(name = trimmed, quantity = 1, unitPriceMinor = null)) }
+        val tokens = JSONTokener(trimmed)
+        val array = try {
+            JSONArray(tokens)
+        } catch (_: JSONException) {
+            return text
         }
-        // 向下兼容旧版纯字符串（如 "生椰拿铁"）
-        return listOf(ExpenseItem(name = trimmed, quantity = 1, unitPriceMinor = null))
+        // JSONArray 只读取首个值，后续文字也属于用户的摘要。
+        if (tokens.more()) return text
+        val items = List(array.length()) { index ->
+            val obj = array.optJSONObject(index) ?: return text
+            val name = (obj.opt("name") as? String)?.trim() ?: return text
+            if (name.isEmpty()) return text
+            val quantity = (if (obj.isNull("quantity")) 1 else obj.optString("quantity").toIntOrNull() ?: return text)
+                .coerceAtLeast(1)
+            val price = (if (obj.isNull("unit_price_minor")) null else obj.optString("unit_price_minor").toLongOrNull() ?: return text)
+                ?.takeIf { it != 0L }
+            ExpenseItem(name, quantity, price)
+        }
+        val first = items.singleOrNull()
+        return if (first != null && first.quantity <= 1 && first.unitPriceMinor == null) {
+            DecodedItemSummary(summary = first.name)
+        } else {
+            DecodedItemSummary(legacyItems = items)
+        }
     }
 
-    fun fromAnyJsonValue(value: Any?): List<ExpenseItem> = when (value) {
-        null, JSONObject.NULL -> emptyList()
-        is JSONArray -> fromJsonArray(value)
-        is String -> fromJson(value)
-        is JSONObject -> parseSingleObject(value)?.let { listOf(it) } ?: emptyList()
-        else -> emptyList()
-    }
-
-    fun fromJsonArray(arr: JSONArray): List<ExpenseItem> = buildList {
-        for (i in 0 until arr.length()) {
-            when (val elem = arr.opt(i)) {
-                is JSONObject -> parseSingleObject(elem)?.let(::add)
-                is String -> elem.trim().takeIf { it.isNotBlank() }?.let {
-                    add(ExpenseItem(name = it, quantity = 1, unitPriceMinor = null))
-                }
-            }
-        }
+    fun encodeColumn(summary: String, legacyItems: List<ExpenseItem>): String {
+        val clean = sanitize(legacyItems)
+        return if (clean.isNotEmpty()) toJson(clean) else summary.trim()
     }
 
     fun toJsonArray(items: List<ExpenseItem>): JSONArray {
@@ -77,36 +87,5 @@ object ExpenseItemCodec {
             })
         }
         return arr
-    }
-
-    /**
-     * 供账单列表单行展示的精简摘要：
-     * 优先统计正价商品（排除红包/满减等负价抵扣项），避免把红包算成购买件数：
-     * - 1 件商品且数量为 1 -> "生椰拿铁"
-     * - 1 件商品且数量 > 1 -> "生椰拿铁 ×2"
-     * - 多件商品 -> "生椰拿铁 等 3 件"
-     */
-    fun formatCompactSummary(items: List<ExpenseItem>): String {
-        if (items.isEmpty()) return ""
-        val goods = items.filterNot { it.isDiscount }.ifEmpty { items }
-        val first = goods.first()
-        val totalQty = goods.sumOf { it.quantity.coerceAtLeast(1) }
-        return when {
-            goods.size == 1 && first.quantity <= 1 -> first.name
-            goods.size == 1 -> "${first.name} ×${first.quantity}"
-            else -> "${first.name} 等${totalQty}件"
-        }
-    }
-
-    private fun parseSingleObject(obj: JSONObject): ExpenseItem? {
-        val name = obj.optString("name", "").trim()
-        if (name.isBlank()) return null
-        val qty = obj.optInt("quantity", 1).coerceAtLeast(1)
-        val unitMinor = when {
-            obj.isNull("unit_price_minor") -> null
-            obj.has("unit_price_minor") -> obj.optLong("unit_price_minor", 0L).takeIf { it != 0L }
-            else -> null
-        }
-        return ExpenseItem(name = name, quantity = qty, unitPriceMinor = unitMinor)
     }
 }

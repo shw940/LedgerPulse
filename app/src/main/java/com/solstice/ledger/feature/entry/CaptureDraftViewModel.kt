@@ -10,7 +10,6 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.solstice.ledger.core.ai.ImagePayload
 import com.solstice.ledger.core.media.ImageTranscoder
 import com.solstice.ledger.core.model.CategoryTaxonomy
-import com.solstice.ledger.core.model.ExpenseItem
 import com.solstice.ledger.core.model.ExtractedTransaction
 import com.solstice.ledger.core.model.PendingExpenseDraft
 import com.solstice.ledger.core.model.TransactionType
@@ -46,10 +45,9 @@ internal data class CaptureEntryUiState(
 ) {
     val isRecognizing: Boolean get() = bannerState?.tone == RecognizeBannerTone.LOADING
     val vlmMerchant: String get() = pendingDraft?.merchant.orEmpty()
-    val vlmPurchasePlatform: String get() = pendingDraft?.purchasePlatform.orEmpty()
-    val vlmPaymentChannel: String get() = pendingDraft?.paymentChannel.orEmpty()
+    val vlmItemSummary: String get() = pendingDraft?.itemSummary.orEmpty()
     val vlmFundingAccount: String get() = pendingDraft?.fundingAccount.orEmpty()
-    val vlmItems: List<ExpenseItem> get() = pendingDraft?.items.orEmpty()
+    val vlmNote: String get() = pendingDraft?.note.orEmpty()
     val hiddenOrderNo: String get() = pendingDraft?.orderNo.orEmpty()
     val recognizerTag: String get() = pendingDraft?.recognizerTag.orEmpty()
     val recognizedFromPhotos: Boolean get() = pendingDraft?.fromScreenshot == true
@@ -149,11 +147,10 @@ internal class CaptureDraftViewModel private constructor(
                     merchant = extracted.merchant.trim(),
                     categoryPrimary = primary,
                     categorySecondary = secondary,
-                    items = extracted.items,
-                    purchasePlatform = extracted.purchasePlatform.trim(),
-                    paymentChannel = extracted.paymentChannel.trim(),
+                    itemSummary = extracted.itemSummary.trim(),
                     fundingAccount = extracted.fundingAccount.trim(),
                     orderNo = extracted.orderNo.trim(),
+                    note = extracted.note.trim(),
                     occurredAt = extracted.occurredAt ?: uiState.value.occurredAt,
                     fromScreenshot = true,
                     recognizerTag = extracted.recognizerTag
@@ -193,12 +190,10 @@ internal class CaptureDraftViewModel private constructor(
             merchant = state.vlmMerchant,
             categoryPrimary = state.categoryPrimary,
             categorySecondary = state.categorySecondary,
-            items = state.vlmItems,
-            purchasePlatform = state.vlmPurchasePlatform,
-            paymentChannel = state.vlmPaymentChannel,
+            itemSummary = state.vlmItemSummary,
             fundingAccount = state.vlmFundingAccount,
             orderNo = state.hiddenOrderNo,
-            note = state.pendingDraft?.note.orEmpty(),
+            note = state.vlmNote,
             occurredAt = state.occurredAt,
             fromScreenshot = state.recognizedFromPhotos,
             recognizerTag = state.recognizerTag

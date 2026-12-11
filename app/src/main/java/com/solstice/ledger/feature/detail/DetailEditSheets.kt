@@ -78,15 +78,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.solstice.ledger.core.design.CurrencyDropdownMenu
-import com.solstice.ledger.core.design.EditableItemRow
-import com.solstice.ledger.core.design.ExpenseItemsEditor
 import com.solstice.ledger.core.design.categoryAccentColors
 import com.solstice.ledger.core.design.categoryIcon
 import com.solstice.ledger.core.design.hideSheetThen
 import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.core.design.theme.LedgerSemanticColors
 import com.solstice.ledger.core.model.CategoryTaxonomy
-import com.solstice.ledger.core.model.ExpenseItem
 import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.model.TransactionType
 import java.time.Instant
@@ -240,7 +237,7 @@ internal fun AmountEditSheet(
     }
 }
 
-/** 通用单字段文本编辑抽屉（商户、备注）。 */
+/** 通用单字段文本编辑抽屉（商户、摘要、备注）。 */
 @Composable
 internal fun TextEditSheet(
     title: String,
@@ -275,43 +272,6 @@ internal fun TextEditSheet(
                 .focusRequester(focusRequester)
         )
         LaunchedEffect(Unit) { focusRequester.requestFocus() }
-    }
-}
-
-/** 商品明细编辑抽屉：复用 ExpenseItemsEditor，空行在提交时自动过滤。 */
-@Composable
-internal fun ItemsEditSheet(
-    initialItems: List<ExpenseItem>,
-    appendEmptyRow: Boolean,
-    currency: String,
-    onConfirm: (List<ExpenseItem>) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var rows by remember {
-        val existing = initialItems.map { EditableItemRow.fromExpenseItem(it) }
-        mutableStateOf(if (appendEmptyRow || existing.isEmpty()) existing + EditableItemRow() else existing)
-    }
-
-    val initialFocusRowId = remember { if (appendEmptyRow) rows.last().id else null }
-
-    DetailEditSheet(
-        title = null,
-        onDismiss = onDismiss,
-        prepareValue = { rows.mapNotNull { it.toExpenseItemOrNull() } },
-        onConfirm = onConfirm
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState())
-        ) {
-            ExpenseItemsEditor(
-                rows = rows,
-                onRowsChange = { update -> rows = update(rows) },
-                currency = currency,
-                initialFocusRowId = initialFocusRowId
-            )
-        }
     }
 }
 
@@ -637,7 +597,7 @@ internal fun CategoryPickerSheet(
 }
 
 /**
- * 标准 MD3 底部抽屉选择器（购买平台 & 支付方式）：点选即提交并收起；
+ * 标准 MD3 底部抽屉选择器（支付方式）：点选即提交并收起；
  * 支持新增 / 删除自定义项（永久保存到本地）。
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)

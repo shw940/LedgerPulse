@@ -2,6 +2,7 @@ package com.solstice.ledger
 
 import com.solstice.ledger.core.ai.ImagePayload
 import com.solstice.ledger.core.ai.RecognitionException
+import com.solstice.ledger.core.model.DecodedItemSummary
 import com.solstice.ledger.core.model.EvidenceSourceType
 import com.solstice.ledger.core.model.Expense
 import com.solstice.ledger.core.model.ExpenseItem
@@ -158,17 +159,15 @@ class BatchImportTest {
     }
 
     @Test
-    fun `batch JPY and indivisible line totals remain exact and row references are unique`() {
+    fun `batch preserves JPY amount and summary and filters repeated row references`() {
         val refTime = LocalDateTime.of(2027, 1, 1, 8, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val row = """{"row_ref":1,"action":"IMPORT","transaction":{"amount":"1500","currency":"JPY","occurred_at":"12-31 10:05",
-            "items":[{"name":"果汁","kind":"ITEM","quantity":3,"line_amount":"10.00"},
-            {"name":"服务费","kind":"FEE","quantity":3,"line_amount":"-1.00"},
-            {"name":"折扣","kind":"DISCOUNT","quantity":2,"line_amount":2}]}}"""
+            "item_summary":"三杯果汁"}}"""
         val json = """{"v":1,"records":[$row,$row]}"""
         val tx = BatchAiExtractor.parseBatchExtractionJson(json, refTime, "test", expectedRows = 2).records.single()
         assertEquals(150000L, tx.amountMinor)
         assertEquals("JP¥1500", MoneyFormatters.formatAmount(tx.amountMinor, tx.currency))
-        assertEquals(listOf(ExpenseItem("果汁 ×3", 1, 1000L), ExpenseItem("服务费", 1, 100L), ExpenseItem("折扣", 1, -200L)), tx.items)
+        assertEquals("三杯果汁", tx.itemSummary)
         assertEquals(LocalDateTime.of(2026, 12, 31, 10, 5).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), tx.occurredAt)
         assertTrue(runCatching { BatchAiExtractor.parseBatchExtractionJson(json, refTime, "test", expectedRows = 5) }
             .exceptionOrNull() is RecognitionException)
@@ -201,7 +200,7 @@ class BatchImportTest {
         val t1 = LocalDateTime.of(2026, 12, 10, 12, 30, 0).atZone(zone).toInstant().toEpochMilli()
         val t2 = LocalDateTime.of(2026, 12, 10, 18, 10, 0).atZone(zone).toInstant().toEpochMilli()
 
-        // 1. 批内重叠切片去重：第 1 段较简略、第 2 段带支付方式 -> 仅保留更丰富的第 2 段
+        // 1. 批内重叠切片去重：第 1 段较简略、第 2 段带摘要 -> 仅保留更丰富的第 2 段
         val slice1 = BatchImportItem(
             uid = "1",
             transactionType = TransactionType.EXPENSE,
@@ -215,8 +214,7 @@ class BatchImportTest {
         )
         val slice2 = slice1.copy(
             uid = "2",
-            categorySecondary = "饮品",
-            fundingAccount = "招商银行 *1234",
+            itemSummary = "生椰拿铁",
             sourceLabel = "长截图 · 第 2 段"
         )
         // 同日同金额但不同商户、不同时间的真实消费 -> 不应被去重
@@ -278,6 +276,8 @@ class BatchImportTest {
                         merchant = "沙县小吃",
                         categoryPrimary = "餐饮",
                         categorySecondary = "正餐",
+                        itemSummary = "拌面",
+                        note = "团购券抵扣2元",
                         occurredAt = 1_765_000_000_000L
                     ),
                     RawBatchRecord(
@@ -343,6 +343,10 @@ class BatchImportTest {
         val savedExpenses = store.getAllExpenses()
         assertEquals(3, savedExpenses.size)
         assertTrue(savedExpenses.all { it.reminderHandled })
+        val lunch = savedExpenses.single { it.merchant == "沙县小吃" }
+        assertEquals("拌面", lunch.itemSummary)
+        assertEquals("团购券抵扣2元", lunch.note)
+        assertEquals("拌面", store.getEvidencesForExpense(lunch.id).single().itemSummary)
         val evidences = savedExpenses.flatMap { store.getEvidencesForExpense(it.id) }
         assertEquals(3, evidences.size)
         assertTrue(evidences.all { it.sourceType == EvidenceSourceType.BATCH_IMPORT })
@@ -413,45 +417,59 @@ class BatchImportTest {
     }
 
     @Test
-    fun `expense item codec and signed parser preserve negative discounts and reconcile subtotal`() {
+    fun `summary column handles empty values, bracketed text and old single item wrappers`() {
+        for (raw in listOf(null, "", "  ", "[]", " [ ] ")) {
+            assertEquals(DecodedItemSummary(), ExpenseItemCodec.decodeColumn(raw))
+        }
+        for (raw in listOf(
+            "打车", "[团购]", "[团购] 双人餐", "[未闭合", """[{"name":"茶"}] 下午茶""",
+            """["饮料"]""", """[{"name":"咖啡"},{"price":12}]""",
+            """[{"name":" "}]""", """[{"name":null}]""", """[{"name":123}]"""
+        )) {
+            assertEquals(DecodedItemSummary(summary = raw), ExpenseItemCodec.decodeColumn(" $raw "))
+            assertEquals(raw, ExpenseItemCodec.encodeColumn(" $raw ", emptyList()))
+        }
+        assertEquals("", ExpenseItemCodec.encodeColumn("  ", emptyList()))
+        assertEquals(DecodedItemSummary(summary = "打车"), ExpenseItemCodec.decodeColumn("""[{"name":" 打车 "}]"""))
+        assertEquals(DecodedItemSummary(summary = "打车"), ExpenseItemCodec.decodeColumn(
+            """[{"name":"打车","quantity":0,"unit_price_minor":null}]"""
+        ))
+        assertEquals(DecodedItemSummary(summary = "赠品"), ExpenseItemCodec.decodeColumn(
+            """[{"name":"赠品","quantity":1,"unit_price_minor":0}]"""
+        ))
+    }
+
+    @Test
+    fun `summary column retains multiple items, quantities and signed prices from legacy receipts`() {
+        val items = listOf(ExpenseItem("咖啡", 2, 1050L), ExpenseItem("打包袋"), ExpenseItem("店铺券", 1, -500L))
+        val encoded = ExpenseItemCodec.toJson(items)
+        assertEquals(DecodedItemSummary(legacyItems = items), ExpenseItemCodec.decodeColumn(encoded))
+        assertEquals(encoded, ExpenseItemCodec.encodeColumn("备用摘要", items))
+        assertTrue(items.last().isDiscount)
+        for (item in listOf(ExpenseItem("咖啡", 2), ExpenseItem("单杯", 1, 1050L))) {
+            val column = ExpenseItemCodec.encodeColumn("", listOf(item))
+            assertEquals(DecodedItemSummary(legacyItems = listOf(item)), ExpenseItemCodec.decodeColumn(column))
+        }
+        // 老 JSON 中的 0 价格按无价处理，脏数量钳位至 1，名称裁剪空格
+        assertEquals(
+            DecodedItemSummary(legacyItems = listOf(ExpenseItem("拿铁", 1, 1800L), ExpenseItem("赠品", 1, null))),
+            ExpenseItemCodec.decodeColumn("""[{"name":" 拿铁 ","quantity":0,"unit_price_minor":1800},{"name":"赠品","quantity":1,"unit_price_minor":0}]""")
+        )
+        assertEquals("兜底摘要", ExpenseItemCodec.encodeColumn(" 兜底摘要 ", listOf(ExpenseItem("   ", 1, 500L))))
+    }
+
+    @Test
+    fun `signed parser preserves discounts and ignores an absent or zero amount`() {
         assertEquals(2100L, MoneyFormatters.parseSignedMajorToMinor("21"))
         assertEquals(-500L, MoneyFormatters.parseSignedMajorToMinor("-5"))
         assertEquals(-500L, MoneyFormatters.parseSignedMajorToMinor("−5.00"))
         assertEquals(null, MoneyFormatters.parseSignedMajorToMinor("0"))
         assertEquals(null, MoneyFormatters.parseSignedMajorToMinor("-"))
-
-        val items = listOf(
-            ExpenseItem(name = "橙C美式(超大杯)", quantity = 1, unitPriceMinor = 2100L),
-            ExpenseItem(name = "打包费", quantity = 1, unitPriceMinor = 100L),
-            ExpenseItem(name = "免配送费", quantity = 1, unitPriceMinor = 0L),
-            ExpenseItem(name = "美团红包", quantity = 1, unitPriceMinor = -500L)
-        )
-        val encoded = ExpenseItemCodec.toJson(items)
-        val decoded = ExpenseItemCodec.fromJson(encoded)
-
-        assertEquals(4, decoded.size)
-        assertEquals(2100L, decoded[0].unitPriceMinor)
-        assertEquals(100L, decoded[1].unitPriceMinor)
-        assertEquals(null, decoded[2].unitPriceMinor) // 0 元项不保存单价
-        assertEquals(-500L, decoded[3].unitPriceMinor)
-        assertTrue(decoded[3].isDiscount)
-        assertFalse(decoded[0].isDiscount)
-
-        // 21.00 + 1.00 - 5.00 = 17.00
-        val subtotalMinor = decoded.sumOf { (it.unitPriceMinor ?: 0L) * it.quantity }
-        assertEquals(1700L, subtotalMinor)
         assertEquals("−¥5.00", MoneyFormatters.formatAmount(-500L, "CNY"))
-
-        // 精简摘要排除负价优惠项，不把美团红包算进件数
-        val singleDrinkPlusCoupon = listOf(
-            ExpenseItem(name = "橙C美式(超大杯)", quantity = 1, unitPriceMinor = 2100L),
-            ExpenseItem(name = "美团红包", quantity = 1, unitPriceMinor = -500L)
-        )
-        assertEquals("橙C美式(超大杯)", ExpenseItemCodec.formatCompactSummary(singleDrinkPlusCoupon))
     }
 
     @Test
-    fun `batch codec handles zero line amounts, negative ITEM normalization, SKIP zero rows, leap day, and small chunk truncation`() {
+    fun `batch codec ignores obsolete malformed items and handles skipped zero rows, leap day and small chunk truncation`() {
         val zone = ZoneId.systemDefault()
         val ref2026 = LocalDateTime.of(2026, 3, 2, 10, 0).atZone(zone).toInstant().toEpochMilli()
         val feb29 = com.solstice.ledger.core.model.LedgerTimeFormatters.parseOccurredAtText("02-29 12:00", ref2026, zone)
@@ -464,20 +482,14 @@ class BatchImportTest {
         val json = """
             {"v":1,"records":[
               {"row_ref":1,"action":"IMPORT","transaction":{"amount":"20.00","order_total":"","merchant":"茶饮店",
-               "items":[
-                 {"name":"奶茶","kind":"ITEM","quantity":2,"line_amount":"-20.00"},
-                 {"name":"免配送费","kind":"FEE","quantity":1,"line_amount":"¥0.00"},
-                 {"name":"赠品","kind":"ITEM","quantity":1,"line_amount":""},
-                 {"name":"极小额","kind":"DISCOUNT","quantity":1,"line_amount":"0.004"}
-               ]}},
+               "item_summary":"奶茶","items":"旧模型返回的非数组字段"}},
               {"row_ref":2,"action":"SKIP","skip_reason":"已取消","transaction":{"amount":"0.00","merchant":"测试取消单"}}
             ]}
         """.trimIndent()
         val parsed = BatchAiExtractor.parseBatchExtractionJson(json, ref2026, "test", expectedRows = 2)
         assertEquals(2, parsed.records.size)
-        val items = parsed.records[0].items
-        assertEquals(listOf(ExpenseItem("奶茶", 2, 1000L), ExpenseItem("免配送费", 1, null), ExpenseItem("赠品", 1, null), ExpenseItem("极小额", 1, null)), items)
-        assertFalse(items[0].isDiscount)
+        assertEquals("奶茶", parsed.records[0].itemSummary)
+        assertEquals("", parsed.records[1].itemSummary)
         assertEquals(BatchCandidateStatus.SKIPPED, parsed.records[1].status)
         assertEquals(0L, parsed.records[1].amountMinor)
 

@@ -183,7 +183,7 @@ class InMemoryLedgerStore : LedgerStore {
                 (transactionType == null || expense.transactionType == transactionType) &&
                 (pattern == null || listOf(
                     expense.merchant, expense.purchasePlatform, expense.fundingAccount,
-                    ExpenseItemCodec.toJson(expense.items), expense.note, expense.orderNo
+                    ExpenseItemCodec.encodeColumn(expense.itemSummary, expense.legacyItems), expense.note, expense.orderNo
                 ).any { pattern.matcher(it).find() })
         }.take(limit.coerceIn(1, 30))
     }

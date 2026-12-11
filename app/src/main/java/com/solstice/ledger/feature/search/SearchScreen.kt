@@ -205,7 +205,7 @@ fun SearchScreen(
                             ) {
                                 if (filter.query.isEmpty()) {
                                     Text(
-                                        text = "搜索商户、商品或备注",
+                                        text = "搜索商户、摘要或备注",
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

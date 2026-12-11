@@ -4,8 +4,6 @@ import com.solstice.ledger.core.model.CategoryTaxonomy
 import com.solstice.ledger.core.model.EvidenceMatchStatus
 import com.solstice.ledger.core.model.Expense
 import com.solstice.ledger.core.model.ExpenseField
-import com.solstice.ledger.core.model.ExpenseItem
-import com.solstice.ledger.core.model.ExpenseItemCodec
 import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.model.TransactionEvidence
 import com.solstice.ledger.core.model.TransactionType
@@ -36,11 +34,9 @@ class ExpenseManager(
         merchant: String,
         categoryPrimary: String,
         categorySecondary: String = "",
-        items: List<ExpenseItem>,
-        purchasePlatform: String = "",
-        paymentChannel: String = "",
+        itemSummary: String = "",
         fundingAccount: String,
-        orderNo: String,
+        orderNo: String? = null,
         note: String,
         occurredAt: Long
     ): Expense? = store.runInTransaction {
@@ -53,7 +49,10 @@ class ExpenseManager(
             type = targetType
         )
 
-        val cleanItems = ExpenseItemCodec.sanitize(items)
+        val summary = if (current.legacyItems.isEmpty()) itemSummary.trim() else current.itemSummary
+        val method = fundingAccount.trim()
+        val methodChanged = method != current.paymentMethodDisplay().trim()
+        val order = orderNo?.trim() ?: current.orderNo
 
         val locked = current.userLockedFields.toMutableSet()
         if (amountMinor != current.amountMinor) locked.add(ExpenseField.AMOUNT)
@@ -61,11 +60,9 @@ class ExpenseManager(
         if (normPrimary != current.categoryPrimary || normSecondary != current.categorySecondary) {
             locked.add(ExpenseField.CATEGORY)
         }
-        if (cleanItems != current.items) locked.add(ExpenseField.ITEM_SUMMARY)
-        if (purchasePlatform.trim() != current.purchasePlatform) locked.add(ExpenseField.PURCHASE_PLATFORM)
-        if (paymentChannel.trim() != current.paymentChannel) locked.add(ExpenseField.PAYMENT_CHANNEL)
-        if (fundingAccount.trim() != current.fundingAccount) locked.add(ExpenseField.FUNDING_ACCOUNT)
-        if (orderNo.trim() != current.orderNo) locked.add(ExpenseField.ORDER_NO)
+        if (summary != current.itemSummary) locked.add(ExpenseField.ITEM_SUMMARY)
+        if (methodChanged) locked.add(ExpenseField.FUNDING_ACCOUNT)
+        if (order != current.orderNo) locked.add(ExpenseField.ORDER_NO)
         if (note.trim() != current.note) locked.add(ExpenseField.NOTE)
         if (occurredAt != current.occurredAt) locked.add(ExpenseField.OCCURRED_AT)
 
@@ -76,11 +73,10 @@ class ExpenseManager(
             merchant = merchant.trim().ifBlank { normPrimary },
             categoryPrimary = normPrimary,
             categorySecondary = normSecondary,
-            items = cleanItems,
-            purchasePlatform = purchasePlatform.trim(),
-            paymentChannel = paymentChannel.trim(),
-            fundingAccount = fundingAccount.trim(),
-            orderNo = orderNo.trim(),
+            itemSummary = summary,
+            paymentChannel = if (methodChanged) "" else current.paymentChannel,
+            fundingAccount = if (methodChanged) method else current.fundingAccount,
+            orderNo = order,
             note = note.trim(),
             occurredAt = occurredAt,
             updatedAt = clock(),
@@ -154,7 +150,7 @@ class ExpenseManager(
             memoryLearner.learnFromMerge(
                 canonicalExpense = updated,
                 aliasCandidates = listOf(pending.merchant, current.merchant),
-                paymentMethod = pending.fundingAccount.ifBlank { pending.paymentChannel }
+                paymentMethod = pending.paymentMethodDisplay()
             )
             updated
         } ?: return null
@@ -181,7 +177,8 @@ class ExpenseManager(
                 merchant = evidence.merchant.ifBlank { evidence.sourceAppName.ifBlank { "未知商户" } },
                 categoryPrimary = normPrimary,
                 categorySecondary = normSecondary,
-                items = evidence.items,
+                itemSummary = evidence.itemSummary,
+                legacyItems = evidence.legacyItems,
                 purchasePlatform = evidence.purchasePlatform,
                 paymentChannel = evidence.paymentChannel,
                 fundingAccount = evidence.fundingAccount,

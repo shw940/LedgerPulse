@@ -64,7 +64,7 @@ import com.solstice.ledger.core.model.TransactionType
 
 /**
  * 批量导入预览页的单条草稿编辑抽屉：
- * 支持微调收支类型、金额/币种、一二级分类、商户、交易时间、平台、支付方式与备注。
+ * 支持微调收支类型、金额/币种、一二级分类、商户、交易时间、支付方式、摘要与备注。
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -81,7 +81,7 @@ internal fun BatchItemEditSheet(
     var categoryPrimary by remember(item.uid) { mutableStateOf(item.categoryPrimary) }
     var categorySecondary by remember(item.uid) { mutableStateOf(item.categorySecondary) }
     var occurredAt by remember(item.uid) { mutableLongStateOf(item.occurredAt) }
-    var purchasePlatform by remember(item.uid) { mutableStateOf(item.purchasePlatform) }
+    var itemSummary by remember(item.uid) { mutableStateOf(item.itemSummary) }
     var fundingAccount by remember(item.uid) { mutableStateOf(item.fundingAccount) }
     var note by remember(item.uid) { mutableStateOf(item.note) }
 
@@ -326,28 +326,25 @@ internal fun BatchItemEditSheet(
                 onEpochMillisChange = { occurredAt = it }
             )
 
-            // 5. 购买平台 & 支付方式
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = purchasePlatform,
-                    onValueChange = { purchasePlatform = it },
-                    label = { Text("购买平台") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = fundingAccount,
-                    onValueChange = { fundingAccount = it },
-                    label = { Text("支付方式") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            // 5. 支付方式（可选）
+            OutlinedTextField(
+                value = fundingAccount,
+                onValueChange = { fundingAccount = it },
+                label = { Text("支付方式（可选）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
 
-            // 6. 备注
+            // 6. 摘要与备注
+            OutlinedTextField(
+                value = itemSummary,
+                onValueChange = { itemSummary = it },
+                label = { Text("摘要（可选）") },
+                placeholder = { Text("如：生椰拿铁、外卖午饭") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
             OutlinedTextField(
                 value = note,
                 onValueChange = { note = it },
@@ -384,7 +381,7 @@ internal fun BatchItemEditSheet(
                             categoryPrimary = normP,
                             categorySecondary = normS,
                             occurredAt = occurredAt,
-                            purchasePlatform = purchasePlatform.trim(),
+                            itemSummary = itemSummary.trim(),
                             fundingAccount = fundingAccount.trim(),
                             note = note.trim(),
                             status = BatchCandidateStatus.VALID,

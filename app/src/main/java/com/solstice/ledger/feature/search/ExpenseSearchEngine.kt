@@ -42,7 +42,7 @@ data class ExpenseSearchResult(
 
 /**
  * 账单搜索与多维筛选引擎：
- * - 关键词同时匹配商户名、一/二级分类、商品数组名称（items[].name）、支付渠道、资金账户、备注与订单号；
+ * - 关键词同时匹配商户名、一/二级分类、摘要、历史商品名与购买平台、支付渠道、资金账户、备注与订单号；
  * - 支持全历史或仅本月范围，以及分类/渠道/账户交叉筛选与时间/金额排序。
  */
 object ExpenseSearchEngine {
@@ -68,7 +68,7 @@ object ExpenseSearchEngine {
                 val hitsMerchant = exp.merchant.contains(q, ignoreCase = true)
                 val hitsCategory = exp.categoryPrimary.contains(q, ignoreCase = true) ||
                     exp.categorySecondary.contains(q, ignoreCase = true)
-                val hitsItem = exp.items.any { it.name.contains(q, ignoreCase = true) }
+                val hitsItem = exp.searchableItemTexts().any { it.contains(q, ignoreCase = true) }
                 val hitsPlatform = exp.purchasePlatform.contains(q, ignoreCase = true)
                 val hitsChannel = exp.paymentChannel.contains(q, ignoreCase = true)
                 val hitsAccount = exp.fundingAccount.contains(q, ignoreCase = true)

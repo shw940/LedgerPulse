@@ -34,7 +34,7 @@ class NotificationDecisionEngine(
                 .put("amount", MoneyFormatters.formatPlainNumber(e.amountMinor, e.currency)).put("currency", e.currency)
                 .put("age_minutes", (snapshot.referenceTimeMillis - e.occurredAt) / 60_000)
                 .put("merchant", e.merchant).put("category_primary", e.categoryPrimary).put("category_secondary", e.categorySecondary)
-                .put("purchase_platform", e.purchasePlatform).put("payment_method", e.paymentMethodDisplay()).put("order_no", e.orderNo)
+                .put("payment_method", e.paymentMethodDisplay()).put("order_no", e.orderNo)
                 .put("source_apps", JSONArray(c.sourceAppNames)).put("source_packages", JSONArray(c.sourcePackages)))
         }
         val user = JSONObject().put("event", event).put("candidates", candidates)

@@ -38,7 +38,7 @@ class ExpenseAiAssistImpl(
         return ExtractedTransaction(
             isExpense = true, transactionType = tx.transactionType, amountMinor = tx.requireAmount(),
             currency = tx.currency, merchant = tx.merchant, categoryPrimary = tx.categoryPrimaryRaw,
-            categorySecondary = tx.categorySecondaryRaw, items = tx.items, purchasePlatform = tx.purchasePlatform,
+            categorySecondary = tx.categorySecondaryRaw, itemSummary = tx.itemSummary, note = tx.note,
             fundingAccount = tx.paymentMethod, orderNo = tx.orderNo, occurredAt = tx.occurredAtMillis ?: now, recognizerTag = tag
         )
     }

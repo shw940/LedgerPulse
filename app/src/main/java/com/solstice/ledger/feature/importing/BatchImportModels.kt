@@ -2,7 +2,6 @@ package com.solstice.ledger.feature.importing
 
 import androidx.compose.runtime.Immutable
 import com.solstice.ledger.core.ai.ImagePayload
-import com.solstice.ledger.core.model.ExpenseItem
 import com.solstice.ledger.core.model.TransactionType
 
 /**
@@ -59,8 +58,7 @@ data class RawBatchRecord(
     val merchant: String = "",
     val categoryPrimary: String = "",
     val categorySecondary: String = "",
-    val items: List<ExpenseItem> = emptyList(),
-    val purchasePlatform: String = "",
+    val itemSummary: String = "",
     val paymentMethod: String = "",
     val orderNo: String = "",
     val occurredAt: Long = 0L,
@@ -87,8 +85,7 @@ data class BatchImportItem(
     val merchant: String,
     val categoryPrimary: String,
     val categorySecondary: String,
-    val items: List<ExpenseItem> = emptyList(),
-    val purchasePlatform: String = "",
+    val itemSummary: String = "",
     val fundingAccount: String = "",
     val orderNo: String = "",
     val note: String = "",

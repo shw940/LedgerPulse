@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,7 +39,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.CurrencyExchange
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.LocalMall
 import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
@@ -46,6 +47,8 @@ import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -114,9 +117,8 @@ internal enum class DetailEditor(val valueIn: (DetailDraft) -> Any?) {
     CATEGORY(DetailDraft::categoryLabel),
     DATE_TIME(DetailDraft::occurredAt),
     MERCHANT(DetailDraft::merchant),
-    PLATFORM(DetailDraft::purchasePlatform),
+    SUMMARY(DetailDraft::itemSummary),
     METHOD(DetailDraft::paymentMethod),
-    ITEMS(DetailDraft::items),
     NOTE(DetailDraft::note)
 }
 
@@ -136,8 +138,8 @@ internal data class DetailDraft(
     val merchant: String,
     val categoryPrimary: String,
     val categorySecondary: String,
-    val items: List<ExpenseItem>,
-    val purchasePlatform: String,
+    val itemSummary: String,
+    val legacyItems: List<ExpenseItem> = emptyList(),
     val paymentMethod: String,
     val note: String,
     val occurredAt: Long
@@ -153,8 +155,8 @@ internal data class DetailDraft(
             merchant = expense.merchant,
             categoryPrimary = expense.categoryPrimary,
             categorySecondary = expense.categorySecondary,
-            items = expense.items,
-            purchasePlatform = expense.purchasePlatform,
+            itemSummary = expense.itemSummary,
+            legacyItems = expense.legacyItems,
             paymentMethod = expense.paymentMethodDisplay(),
             note = expense.note,
             occurredAt = expense.occurredAt
@@ -167,31 +169,26 @@ internal data class DetailDraft(
             merchant = draft.merchant,
             categoryPrimary = draft.categoryPrimary,
             categorySecondary = draft.categorySecondary,
-            items = draft.items,
-            purchasePlatform = draft.purchasePlatform,
-            paymentMethod = draft.fundingAccount.ifBlank { draft.paymentChannel },
+            itemSummary = draft.itemSummary,
+            legacyItems = emptyList(),
+            paymentMethod = draft.fundingAccount,
             note = draft.note,
             occurredAt = draft.occurredAt
         )
     }
 
-    fun applyToPending(base: PendingExpenseDraft): PendingExpenseDraft {
-        val methodChanged = paymentMethod != base.fundingAccount.ifBlank { base.paymentChannel }
-        return base.copy(
-            transactionType = type,
-            amountMinor = amountMinor,
-            currency = currency,
-            merchant = merchant,
-            categoryPrimary = categoryPrimary,
-            categorySecondary = categorySecondary,
-            items = items,
-            purchasePlatform = purchasePlatform,
-            paymentChannel = if (methodChanged) "" else base.paymentChannel,
-            fundingAccount = if (methodChanged) paymentMethod else base.fundingAccount,
-            note = note,
-            occurredAt = occurredAt
-        )
-    }
+    fun applyToPending(base: PendingExpenseDraft): PendingExpenseDraft = base.copy(
+        transactionType = type,
+        amountMinor = amountMinor,
+        currency = currency,
+        merchant = merchant,
+        categoryPrimary = categoryPrimary,
+        categorySecondary = categorySecondary,
+        itemSummary = itemSummary,
+        fundingAccount = paymentMethod,
+        note = note,
+        occurredAt = occurredAt
+    )
 }
 
 private val receiptDateFormatter: DateTimeFormatter =
@@ -221,10 +218,7 @@ private fun currencyDisplay(code: String): String {
 fun ExpenseDetailScreen(
     expense: Expense?,
     otherExpenses: List<Expense>,
-    customPurchasePlatforms: List<String>,
     customPaymentMethods: List<String>,
-    onAddCustomPlatform: (String) -> Unit,
-    onRemoveCustomPlatform: (String) -> Unit,
     onAddCustomPaymentMethod: (String) -> Unit,
     onRemoveCustomPaymentMethod: (String) -> Unit,
     onBack: () -> Unit,
@@ -235,10 +229,8 @@ fun ExpenseDetailScreen(
         merchant: String,
         categoryPrimary: String,
         categorySecondary: String,
-        items: List<ExpenseItem>,
-        purchasePlatform: String,
+        itemSummary: String,
         paymentMethod: String,
-        orderNo: String,
         note: String,
         occurredAt: Long
     ) -> Unit,
@@ -258,7 +250,6 @@ fun ExpenseDetailScreen(
 
     var savedEdit by remember(expense?.id) { mutableStateOf<SavedEdit?>(null) }
     var activeEditor by remember { mutableStateOf<DetailEditor?>(null) }
-    var appendEmptyItemRow by remember { mutableStateOf(false) }
     var followUpEditor by remember { mutableStateOf<DetailEditor?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -281,11 +272,8 @@ fun ExpenseDetailScreen(
                     next.merchant,
                     next.categoryPrimary,
                     next.categorySecondary,
-                    next.items,
-                    next.purchasePlatform,
+                    next.itemSummary,
                     next.paymentMethod,
-                    // 订单号仅内部保留给 AI 关联使用，前端不展示
-                    source.orderNo,
                     next.note,
                     next.occurredAt
                 )
@@ -384,10 +372,7 @@ fun ExpenseDetailScreen(
             showCurrencyMenu = activeEditor == DetailEditor.CURRENCY,
             onDismissCurrencyMenu = { activeEditor = null },
             onSelectCurrency = { code -> commit { it.copy(currency = code) } },
-            onOpenEditor = { editor, appendRow ->
-                appendEmptyItemRow = appendRow
-                activeEditor = editor
-            },
+            onOpenEditor = { editor -> activeEditor = editor },
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -404,11 +389,7 @@ fun ExpenseDetailScreen(
             activeEditor = activeEditor,
             editingDraft = editingDraft,
             locked = expense.userLockedFields,
-            appendEmptyItemRow = appendEmptyItemRow,
-            customPurchasePlatforms = customPurchasePlatforms,
             customPaymentMethods = customPaymentMethods,
-            onAddCustomPlatform = onAddCustomPlatform,
-            onRemoveCustomPlatform = onRemoveCustomPlatform,
             onAddCustomPaymentMethod = onAddCustomPaymentMethod,
             onRemoveCustomPaymentMethod = onRemoveCustomPaymentMethod,
             onCommit = ::commit,
@@ -469,6 +450,7 @@ fun ExpenseDetailScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DetailContentList(
     current: DetailDraft,
@@ -479,7 +461,7 @@ internal fun DetailContentList(
     showCurrencyMenu: Boolean,
     onDismissCurrencyMenu: () -> Unit,
     onSelectCurrency: (String) -> Unit,
-    onOpenEditor: (DetailEditor, appendEmptyItemRow: Boolean) -> Unit,
+    onOpenEditor: (DetailEditor) -> Unit,
     contentPadding: PaddingValues
 ) {
     val highlightColor = MaterialTheme.colorScheme.primaryContainer
@@ -495,6 +477,18 @@ internal fun DetailContentList(
             Modifier
         }
 
+    val hasLegacyItems = current.legacyItems.isNotEmpty()
+    val filledExtras = buildList {
+        if (!hasLegacyItems && current.itemSummary.isNotBlank()) add(DetailEditor.SUMMARY)
+        if (current.paymentMethod.isNotBlank()) add(DetailEditor.METHOD)
+        if (current.note.isNotBlank()) add(DetailEditor.NOTE)
+    }
+    val missingExtras = buildList {
+        if (!hasLegacyItems && current.itemSummary.isBlank()) add(DetailEditor.SUMMARY to "摘要")
+        if (current.paymentMethod.isBlank()) add(DetailEditor.METHOD to "支付方式")
+        if (current.note.isBlank()) add(DetailEditor.NOTE to "备注")
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
@@ -507,7 +501,7 @@ internal fun DetailContentList(
                 amountModifier = highlight(DetailEditor.AMOUNT),
                 isRefunded = isRefunded,
                 refundedAmountMinor = refundedAmountMinor,
-                onAmountClick = { onOpenEditor(DetailEditor.AMOUNT, false) }
+                onAmountClick = { onOpenEditor(DetailEditor.AMOUNT) }
             )
         }
 
@@ -515,11 +509,12 @@ internal fun DetailContentList(
         item(key = "basic") {
             DetailGroup(title = "基本信息") {
                 DetailFieldRow(
-                    icon = Icons.Rounded.SwapVert,
-                    label = "类型",
-                    modifier = highlight(DetailEditor.TYPE),
-                    value = current.type.label,
-                    onClick = { onOpenEditor(DetailEditor.TYPE, false) }
+                    icon = Icons.Rounded.Storefront,
+                    label = "商户",
+                    modifier = highlight(DetailEditor.MERCHANT),
+                    value = displayMerchant(current, locked),
+                    locked = ExpenseField.MERCHANT in locked,
+                    onClick = { onOpenEditor(DetailEditor.MERCHANT) }
                 )
                 GroupDivider()
                 DetailFieldRow(
@@ -528,7 +523,7 @@ internal fun DetailContentList(
                     modifier = highlight(DetailEditor.CATEGORY),
                     value = current.categoryLabel,
                     locked = ExpenseField.CATEGORY in locked,
-                    onClick = { onOpenEditor(DetailEditor.CATEGORY, false) }
+                    onClick = { onOpenEditor(DetailEditor.CATEGORY) }
                 )
                 GroupDivider()
                 DetailFieldRow(
@@ -537,7 +532,15 @@ internal fun DetailContentList(
                     modifier = highlight(DetailEditor.DATE_TIME),
                     value = formatReceiptDateTime(current.occurredAt),
                     locked = ExpenseField.OCCURRED_AT in locked,
-                    onClick = { onOpenEditor(DetailEditor.DATE_TIME, false) }
+                    onClick = { onOpenEditor(DetailEditor.DATE_TIME) }
+                )
+                GroupDivider()
+                DetailFieldRow(
+                    icon = Icons.Rounded.SwapVert,
+                    label = "类型",
+                    modifier = highlight(DetailEditor.TYPE),
+                    value = current.type.label,
+                    onClick = { onOpenEditor(DetailEditor.TYPE) }
                 )
                 GroupDivider()
                 Box {
@@ -546,7 +549,7 @@ internal fun DetailContentList(
                         label = "币种",
                         modifier = highlight(DetailEditor.CURRENCY),
                         value = currencyDisplay(current.currency),
-                        onClick = { onOpenEditor(DetailEditor.CURRENCY, false) }
+                        onClick = { onOpenEditor(DetailEditor.CURRENCY) }
                     )
                     Box(modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp)) {
                         CurrencyDropdownMenu(
@@ -560,75 +563,78 @@ internal fun DetailContentList(
             }
         }
 
-        // 分组 3：商品信息
-        item(key = "items") {
-            DetailGroup(title = "商品信息", contentModifier = highlight(DetailEditor.ITEMS)) {
-                ItemsGroupContent(
-                    items = current.items,
-                    currency = current.currency,
-                    locked = ExpenseField.ITEM_SUMMARY in locked,
-                    onEditItems = { onOpenEditor(DetailEditor.ITEMS, false) },
-                    onAddItem = { onOpenEditor(DetailEditor.ITEMS, true) }
-                )
-            }
-        }
+        // 分组 3：补充信息（有则显、无则轻）
+        item(key = "extra") {
+            DetailGroup(title = "补充信息") {
+                filledExtras.forEachIndexed { idx, editor ->
+                    if (idx > 0) GroupDivider()
+                    when (editor) {
+                        DetailEditor.SUMMARY -> DetailFieldRow(
+                            icon = Icons.Rounded.ShoppingBag,
+                            label = "摘要",
+                            modifier = highlight(DetailEditor.SUMMARY),
+                            value = current.itemSummary,
+                            locked = ExpenseField.ITEM_SUMMARY in locked,
+                            onClick = { onOpenEditor(DetailEditor.SUMMARY) }
+                        )
+                        DetailEditor.METHOD -> DetailFieldRow(
+                            icon = Icons.Rounded.AccountBalanceWallet,
+                            label = "支付方式",
+                            modifier = highlight(DetailEditor.METHOD),
+                            value = current.paymentMethod,
+                            locked = ExpenseField.FUNDING_ACCOUNT in locked,
+                            onClick = { onOpenEditor(DetailEditor.METHOD) }
+                        )
+                        DetailEditor.NOTE -> DetailFieldRow(
+                            icon = Icons.AutoMirrored.Rounded.Notes,
+                            label = "备注",
+                            modifier = highlight(DetailEditor.NOTE),
+                            value = current.note,
+                            maxLines = Int.MAX_VALUE,
+                            locked = ExpenseField.NOTE in locked,
+                            onClick = { onOpenEditor(DetailEditor.NOTE) }
+                        )
+                        else -> Unit
+                    }
+                }
 
-        // 分组 4：支付信息
-        item(key = "payment") {
-            DetailGroup(title = "支付信息") {
-                DetailFieldRow(
-                    icon = Icons.Rounded.Storefront,
-                    label = "商户",
-                    modifier = highlight(DetailEditor.MERCHANT),
-                    value = displayMerchant(current, locked),
-                    locked = ExpenseField.MERCHANT in locked,
-                    onClick = { onOpenEditor(DetailEditor.MERCHANT, false) }
-                )
-                GroupDivider()
-                DetailFieldRow(
-                    icon = Icons.Rounded.LocalMall,
-                    label = "购买平台",
-                    modifier = highlight(DetailEditor.PLATFORM),
-                    value = current.purchasePlatform,
-                    locked = ExpenseField.PURCHASE_PLATFORM in locked,
-                    onClick = { onOpenEditor(DetailEditor.PLATFORM, false) }
-                )
-                GroupDivider()
-                DetailFieldRow(
-                    icon = Icons.Rounded.AccountBalanceWallet,
-                    label = "支付方式",
-                    modifier = highlight(DetailEditor.METHOD),
-                    value = current.paymentMethod,
-                    locked = ExpenseField.FUNDING_ACCOUNT in locked,
-                    onClick = { onOpenEditor(DetailEditor.METHOD, false) }
-                )
-            }
-        }
-
-        // 分组 5：备注信息
-        item(key = "note") {
-            DetailGroup(title = "备注信息", contentModifier = highlight(DetailEditor.NOTE)) {
-                if (current.note.isBlank()) {
-                    ActionRow(
-                        text = "添加备注",
-                        onClick = { onOpenEditor(DetailEditor.NOTE, false) }
-                    )
-                } else {
-                    ListItem(
-                        modifier = Modifier.clickable(onClickLabel = "编辑备注") {
-                            onOpenEditor(DetailEditor.NOTE, false)
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Notes,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                if (missingExtras.isNotEmpty()) {
+                    if (filledExtras.isNotEmpty()) GroupDivider()
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        missingExtras.forEach { (editor, label) ->
+                            AssistChip(
+                                onClick = { onOpenEditor(editor) },
+                                modifier = Modifier
+                                    .clip(AssistChipDefaults.shape)
+                                    .then(highlight(editor)),
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(AssistChipDefaults.IconSize)
+                                    )
+                                },
+                                label = { Text(label) }
                             )
-                        },
-                        headlineContent = {
-                            AnimatedFieldValue(value = current.note, maxLines = Int.MAX_VALUE)
                         }
+                    }
+                }
+            }
+        }
+
+        // 条件只读分组：仅在历史账单包含多件/带价明细时展示
+        if (hasLegacyItems) {
+            item(key = "legacy_items") {
+                DetailGroup(title = "历史商品明细") {
+                    LegacyItemsReadOnlyContent(
+                        items = current.legacyItems,
+                        currency = current.currency
                     )
                 }
             }
@@ -641,11 +647,7 @@ internal fun DetailFieldEditorSheets(
     activeEditor: DetailEditor?,
     editingDraft: DetailDraft,
     locked: Set<ExpenseField>,
-    appendEmptyItemRow: Boolean,
-    customPurchasePlatforms: List<String>,
     customPaymentMethods: List<String>,
-    onAddCustomPlatform: (String) -> Unit,
-    onRemoveCustomPlatform: (String) -> Unit,
     onAddCustomPaymentMethod: (String) -> Unit,
     onRemoveCustomPaymentMethod: (String) -> Unit,
     onCommit: ((DetailDraft) -> DetailDraft) -> Unit,
@@ -715,22 +717,18 @@ internal fun DetailFieldEditorSheets(
             )
         }
 
-        DetailEditor.PLATFORM -> OptionLibraryBottomSheet(
-            title = "购买平台",
-            subtitle = null,
-            defaultOptions = PaymentOptionDefaults.defaultPurchasePlatforms,
-            customOptions = customPurchasePlatforms,
-            selectedValue = editingDraft.purchasePlatform,
-            inputPlaceholder = "添加平台，如：山姆App",
-            onSelect = { chosen -> onCommit { it.copy(purchasePlatform = chosen) } },
-            onAddCustom = onAddCustomPlatform,
-            onRemoveCustom = onRemoveCustomPlatform,
+        DetailEditor.SUMMARY -> TextEditSheet(
+            title = "摘要",
+            initialValue = editingDraft.itemSummary,
+            placeholder = "简短说明买了什么或用途，如：生椰拿铁",
+            singleLine = true,
+            onConfirm = { text -> onCommit { it.copy(itemSummary = text) } },
             onDismiss = onDismiss
         )
 
         DetailEditor.METHOD -> OptionLibraryBottomSheet(
             title = "支付方式",
-            subtitle = "按实际扣款账户选择，如微信绑卡支付请选对应银行卡",
+            subtitle = "可选，按实际扣款账户选择，如招行尾号1234",
             defaultOptions = PaymentOptionDefaults.defaultPaymentMethods,
             customOptions = customPaymentMethods,
             selectedValue = editingDraft.paymentMethod,
@@ -738,14 +736,6 @@ internal fun DetailFieldEditorSheets(
             onSelect = { chosen -> onCommit { it.copy(paymentMethod = chosen) } },
             onAddCustom = onAddCustomPaymentMethod,
             onRemoveCustom = onRemoveCustomPaymentMethod,
-            onDismiss = onDismiss
-        )
-
-        DetailEditor.ITEMS -> ItemsEditSheet(
-            initialItems = editingDraft.items,
-            appendEmptyRow = appendEmptyItemRow,
-            currency = editingDraft.currency,
-            onConfirm = { newItems -> onCommit { it.copy(items = newItems) } },
             onDismiss = onDismiss
         )
 
@@ -874,7 +864,6 @@ private fun ReceiptHeader(
 @Composable
 private fun DetailGroup(
     title: String,
-    contentModifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -892,8 +881,7 @@ private fun DetailGroup(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .animateContentSize(LedgerMotion.sizeChange)
-                    .then(contentModifier),
+                    .animateContentSize(LedgerMotion.sizeChange),
                 content = content
             )
         }
@@ -917,6 +905,7 @@ private fun DetailFieldRow(
     value: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    maxLines: Int = 1,
     locked: Boolean = false
 ) {
     ListItem(
@@ -947,26 +936,7 @@ private fun DetailFieldRow(
                 }
             }
         },
-        headlineContent = { AnimatedFieldValue(value = value) }
-    )
-}
-
-/** 主色文字动作行（添加商品 / 添加备注）。 */
-@Composable
-private fun ActionRow(text: String, onClick: () -> Unit) {
-    ListItem(
-        modifier = Modifier.clickable(onClick = onClick),
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        leadingContent = {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-        },
-        headlineContent = {
-            Text(text = text, color = MaterialTheme.colorScheme.primary)
-        }
+        headlineContent = { AnimatedFieldValue(value = value, maxLines = maxLines) }
     )
 }
 
@@ -1005,15 +975,12 @@ private fun AnimatedFieldValue(
     }
 }
 
-// ───────────── 商品信息 ─────────────
+// ───────────── 历史商品明细（只读） ─────────────
 
 @Composable
-private fun ItemsGroupContent(
+private fun LegacyItemsReadOnlyContent(
     items: List<ExpenseItem>,
-    currency: String,
-    locked: Boolean,
-    onEditItems: () -> Unit,
-    onAddItem: () -> Unit
+    currency: String
 ) {
     val firstNonDiscountIdx = items.indexOfFirst { !it.isDiscount }
     val discountColor = LedgerSemanticColors.income()
@@ -1027,7 +994,6 @@ private fun ItemsGroupContent(
             else -> null
         }
         ListItem(
-            modifier = Modifier.clickable(onClickLabel = "编辑商品", onClick = onEditItems),
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             leadingContent = {
                 when {
@@ -1037,23 +1003,11 @@ private fun ItemsGroupContent(
                         tint = discountColor,
                         modifier = Modifier.size(20.dp)
                     )
-                    index == firstNonDiscountIdx || (firstNonDiscountIdx < 0 && index == 0) -> Box {
-                        Icon(
-                            imageVector = Icons.Rounded.ShoppingBag,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (locked) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = "已锁定",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .align(Alignment.BottomEnd)
-                            )
-                        }
-                    }
+                    index == firstNonDiscountIdx || (firstNonDiscountIdx < 0 && index == 0) -> Icon(
+                        imageVector = Icons.Rounded.ShoppingBag,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     else -> Spacer(Modifier.size(24.dp))
                 }
             },
@@ -1076,30 +1030,8 @@ private fun ItemsGroupContent(
                 }
             }
         )
-        GroupDivider()
+        if (index < items.lastIndex) GroupDivider()
     }
-
-    // 多件商品才显示合计（单件时小计就是合计，不重复）
-    if (items.size >= 2 && items.any { it.unitPriceMinor != null }) {
-        val totalMinor = items.sumOf { (it.unitPriceMinor ?: 0L) * it.quantity.coerceAtLeast(1) }
-        ListItem(
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            leadingContent = { Spacer(Modifier.size(24.dp)) },
-            headlineContent = {
-                Text(text = "合计", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            },
-            trailingContent = {
-                Text(
-                    text = MoneyFormatters.formatAmount(totalMinor, currency),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-        )
-        GroupDivider()
-    }
-
-    ActionRow(text = "添加商品", onClick = onAddItem)
 }
 
 // ───────────── 合并到其他账单 ─────────────

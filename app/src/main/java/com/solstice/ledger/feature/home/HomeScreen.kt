@@ -1402,7 +1402,8 @@ private fun InlinePendingBanner(
 
             val detail = buildList {
                 if (evidence.merchant.isNotBlank()) add(evidence.merchant)
-                if (evidence.fundingAccount.isNotBlank()) add(evidence.fundingAccount)
+                val paymentMethod = evidence.paymentMethodDisplay().trim()
+                if (paymentMethod.isNotBlank()) add(paymentMethod)
                 add(LedgerTimeFormatters.formatTime(evidence.occurredAt))
                 if (candidates.size == 1) add("疑似同「${expenseRowTitle(candidates.first())}」")
                 else if (candidates.size > 1) add("${candidates.size} 笔相近账单")
