@@ -6,9 +6,11 @@ import android.content.Intent
 import android.os.PowerManager
 import android.provider.Telephony
 import com.solstice.ledger.LedgerApp
+import com.solstice.ledger.core.log.AppLogger
 import com.solstice.ledger.core.model.EvidenceSourceType
 import com.solstice.ledger.core.model.RawNotificationInput
 import com.solstice.ledger.feature.autocapture.NotificationPreFilter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -35,7 +37,10 @@ class SmsTransactionReceiver : BroadcastReceiver() {
                 if (!part.isNullOrEmpty()) append(part)
             }
         }.trim()
-        if (body.isBlank()) return
+        if (body.isBlank()) {
+            AppLogger.d("PreFilter", "短信正文为空 字数=0")
+            return
+        }
 
         val timestamp = messages.firstOrNull()?.timestampMillis
             ?.takeIf { it > 0L }
@@ -54,15 +59,23 @@ class SmsTransactionReceiver : BroadcastReceiver() {
         )
 
         // 先走纯内存预过滤（100% 本地拦截验证码、无金额短信与噪音），无关短信绝不申请唤醒锁
-        if (!NotificationPreFilter.evaluate(input, settings).allowed) {
+        val filter = NotificationPreFilter.evaluate(input, settings)
+        if (!filter.allowed) {
+            AppLogger.d("PreFilter", "短信跳过：${filter.reason} 字数=${body.length}")
             return
         }
+        AppLogger.i("SmsReceiver", "命中候选短信 字数=${body.length}")
 
         val pendingResult = goAsync()
         val wakeLock = acquireWakeLock(context)
         app.appScope.launch {
             try {
                 app.pipeline.processNotification(input)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val frames = e.stackTrace.take(8).joinToString("\n") { "at $it" }
+                AppLogger.e("SmsReceiver", "处理短信异常：${e.javaClass.name}\n$frames")
             } finally {
                 releaseWakeLock(wakeLock)
                 runCatching { pendingResult.finish() }

@@ -8,8 +8,10 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.solstice.ledger.LedgerApp
 import com.solstice.ledger.core.apps.MonitoredAppFilter
+import com.solstice.ledger.core.log.AppLogger
 import com.solstice.ledger.core.model.RawNotificationInput
 import com.solstice.ledger.feature.autocapture.NotificationPreFilter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,16 +29,19 @@ class LedgerNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         _isConnected.value = true
+        AppLogger.i("NotifyListener", "通知监听服务已连接")
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         _isConnected.value = false
+        AppLogger.w("NotifyListener", "通知监听服务已断开")
     }
 
     override fun onDestroy() {
         super.onDestroy()
         _isConnected.value = false
+        AppLogger.i("NotifyListener", "通知监听服务已销毁")
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -81,9 +86,13 @@ class LedgerNotificationListenerService : NotificationListenerService() {
         )
 
         // 先做纯内存预过滤，无关通知直接返回，避免无意义申请唤醒锁
-        if (!NotificationPreFilter.evaluate(input, app.settingsRepository.current).allowed) {
+        val filter = NotificationPreFilter.evaluate(input, app.settingsRepository.current)
+        val lengths = "标题字数=${title.length} 正文字数=${body.length}"
+        if (!filter.allowed) {
+            AppLogger.d("PreFilter", "$appName ${filter.reason} $lengths")
             return
         }
+        AppLogger.d("NotifyListener", "候选应用=$appName 包名=${sbn.packageName} $lengths 群组汇总=$isGroupSummary 常驻=$isOngoing")
 
         val wakeLock = acquireRecognitionWakeLock()
 
@@ -91,6 +100,11 @@ class LedgerNotificationListenerService : NotificationListenerService() {
         app.appScope.launch {
             try {
                 app.pipeline.processNotification(input)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val frames = e.stackTrace.take(8).joinToString("\n") { "at $it" }
+                AppLogger.e("NotifyListener", "处理通知异常：${e.javaClass.name}\n$frames")
             } finally {
                 releaseWakeLock(wakeLock)
             }

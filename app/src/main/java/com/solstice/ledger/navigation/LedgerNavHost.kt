@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -70,14 +71,17 @@ import com.solstice.ledger.feature.settings.AppearanceSettingsScreen
 import com.solstice.ledger.feature.settings.AutoCaptureSettingsScreen
 import com.solstice.ledger.feature.settings.MemorySettingsScreen
 import com.solstice.ledger.feature.settings.MonitoredAppsSettingsScreen
+import com.solstice.ledger.feature.settings.RuntimeLogsScreen
 import com.solstice.ledger.feature.settings.SettingsHomeScreen
 import com.solstice.ledger.feature.stats.StatsScreen
 import com.solstice.ledger.feature.update.AppUpdateInstaller
 import com.solstice.ledger.feature.update.AppUpdateManager
 import com.solstice.ledger.feature.update.AppUpdateSheet
 import com.solstice.ledger.service.PermissionStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private object Routes {
     const val ONBOARDING = "onboarding"
@@ -90,6 +94,7 @@ private object Routes {
     const val SETTINGS_MEMORY = "settings/memory"
     const val SETTINGS_APPEARANCE = "settings/appearance"
     const val SETTINGS_ABOUT = "settings/about"
+    const val SETTINGS_LOGS = "settings/logs"
     const val SEARCH = "search"
     const val BATCH_IMPORT = "batch_import"
     const val DETAIL = "detail/{expenseId}"
@@ -469,18 +474,36 @@ internal fun LedgerAppRoot(
                     }
 
                     composable(Routes.SETTINGS_ABOUT) {
+                        val logRevision by app.logStore.revision.collectAsStateWithLifecycle()
+                        val logSizeBytes by produceState(0L, logRevision) {
+                            value = withContext(Dispatchers.IO) { app.logStore.totalSizeBytes() }
+                        }
                         AboutSettingsScreen(
                             expenses = expenses,
                             includePreRelease = settings.includePreReleaseUpdates,
                             updateState = updateState,
                             badgeRelease = badgeRelease,
+                            logSizeBytes = logSizeBytes,
                             onCheckUpdate = { app.updateManager.checkForUpdate(manual = true) },
                             onOpenUpdateSheet = { app.updateManager.openUpdateSheet() },
                             onTogglePreRelease = { enabled ->
                                 app.settingsRepository.update { it.copy(includePreReleaseUpdates = enabled) }
                                 app.updateManager.onPreReleaseChannelChanged(enabled)
                             },
+                            onOpenLogs = {
+                                navController.navigate(Routes.SETTINGS_LOGS) { launchSingleTop = true }
+                            },
                             onBack = { popBackFrom(Routes.SETTINGS_ABOUT) }
+                        )
+                    }
+
+                    composable(Routes.SETTINGS_LOGS) {
+                        RuntimeLogsScreen(
+                            logStore = app.logStore,
+                            settings = settings,
+                            permissionStatus = permissionStatus,
+                            onShowNotice = showNotice,
+                            onBack = { popBackFrom(Routes.SETTINGS_LOGS) }
                         )
                     }
 

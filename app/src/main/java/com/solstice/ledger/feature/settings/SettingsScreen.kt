@@ -104,6 +104,7 @@ import com.solstice.ledger.core.design.monitoredAppsContent
 import com.solstice.ledger.core.design.rememberMonitoredAppsState
 import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.core.design.theme.previewSwatchFor
+import com.solstice.ledger.core.log.LogFormat
 import com.solstice.ledger.core.model.AiEndpointConfig
 import com.solstice.ledger.core.model.AiSettings
 import com.solstice.ledger.core.model.AppThemePalette
@@ -906,9 +907,11 @@ fun AboutSettingsScreen(
     includePreRelease: Boolean,
     updateState: AppUpdateUiState,
     badgeRelease: ReleaseInfo?,
+    logSizeBytes: Long,
     onCheckUpdate: () -> Unit,
     onOpenUpdateSheet: () -> Unit,
     onTogglePreRelease: (Boolean) -> Unit,
+    onOpenLogs: () -> Unit,
     onBack: () -> Unit
 ) {
     SettingsPageScaffold(title = "关于", onBack = onBack) {
@@ -917,9 +920,11 @@ fun AboutSettingsScreen(
             includePreRelease = includePreRelease,
             updateState = updateState,
             badgeRelease = badgeRelease,
+            logSizeBytes = logSizeBytes,
             onCheckUpdate = onCheckUpdate,
             onOpenUpdateSheet = onOpenUpdateSheet,
-            onTogglePreRelease = onTogglePreRelease
+            onTogglePreRelease = onTogglePreRelease,
+            onOpenLogs = onOpenLogs
         )
     }
 }
@@ -929,9 +934,11 @@ private fun LazyListScope.aboutPageContent(
     includePreRelease: Boolean,
     updateState: AppUpdateUiState,
     badgeRelease: ReleaseInfo?,
+    logSizeBytes: Long,
     onCheckUpdate: () -> Unit,
     onOpenUpdateSheet: () -> Unit,
-    onTogglePreRelease: (Boolean) -> Unit
+    onTogglePreRelease: (Boolean) -> Unit,
+    onOpenLogs: () -> Unit
 ) {
     item(key = "about_header") {
         Column(
@@ -1063,6 +1070,23 @@ private fun LazyListScope.aboutPageContent(
                     Switch(
                         checked = includePreRelease,
                         onCheckedChange = null
+                    )
+                }
+            )
+        }
+    }
+    item(key = "about_logs") {
+        SettingsGroup {
+            ListItem(
+                modifier = Modifier.clickable(onClick = onOpenLogs),
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                headlineContent = { Text("运行日志") },
+                supportingContent = { Text("查看后台事件、排查异常或导出日志文件") },
+                trailingContent = {
+                    Text(
+                        text = if (logSizeBytes > 0L) LogFormat.formatByteSize(logSizeBytes) else "暂无",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             )

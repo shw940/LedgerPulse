@@ -1,9 +1,11 @@
 package com.solstice.ledger.core.ai
 
+import com.solstice.ledger.core.log.AppLogger
 import com.solstice.ledger.core.model.AiSettings
 import com.solstice.ledger.core.model.ExtractedTransaction
 import com.solstice.ledger.core.model.LedgerTimeFormatters
 import com.solstice.ledger.core.model.UserMemory
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
 class ExpenseAiAssistImpl(
@@ -13,6 +15,25 @@ class ExpenseAiAssistImpl(
     private val clock: () -> Long = System::currentTimeMillis
 ) : ExpenseAiAssist {
     override suspend fun extractFromScreenshots(images: List<ImagePayload>): ExtractedTransaction {
+        AppLogger.i("Screenshot", "开始识图 张数=${images.size}")
+        val result = try {
+            recognizeScreenshots(images)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLogger.w("Screenshot", "识图失败：${e.javaClass.simpleName}")
+            throw e
+        }
+        val decision = when {
+            result.isAmbiguous -> "AMBIGUOUS"
+            result.isExpense -> "RECORD"
+            else -> "REJECT"
+        }
+        AppLogger.i("Screenshot", "识图决策=$decision")
+        return result
+    }
+
+    private suspend fun recognizeScreenshots(images: List<ImagePayload>): ExtractedTransaction {
         if (images.isEmpty()) throw RecognitionException("未提供待识别图片")
         val settings = settingsProvider()
         val now = clock()

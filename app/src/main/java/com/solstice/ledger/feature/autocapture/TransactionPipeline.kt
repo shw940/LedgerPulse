@@ -4,6 +4,7 @@ import com.solstice.ledger.core.apps.AppCatalog
 import com.solstice.ledger.core.ledger.ExpenseFieldReconciler
 import com.solstice.ledger.core.ledger.ExpenseReminderScheduler
 import com.solstice.ledger.core.ledger.NoOpReminderScheduler
+import com.solstice.ledger.core.log.AppLogger
 import com.solstice.ledger.core.model.AiSettings
 import com.solstice.ledger.core.model.CategoryTaxonomy
 import com.solstice.ledger.core.model.EvidenceMatchStatus
@@ -50,6 +51,7 @@ class TransactionPipeline(
             deduplicator.checkAndRecord(input, nowMillis = now)
         }
         if (dedup.isDuplicateOrNoise) {
+            AppLogger.d("Pipeline", "${input.appName} ${dedup.reason} 标题字数=${input.title.length} 正文字数=${input.body.length}")
             return PipelineOutcome.Deduplicated(dedup.reason)
         }
 
@@ -66,6 +68,7 @@ class TransactionPipeline(
      * - 若仍然失败，则更新错误信息与重试次数，保留在队列中等待下次重试。
      */
     suspend fun retryFailedNotification(failedItemId: Long): PipelineOutcome {
+        AppLogger.i("Pipeline", "手动重试 失败记录ID=$failedItemId")
         if (!synchronized(inFlightFailedIds) { inFlightFailedIds.add(failedItemId) }) {
             return PipelineOutcome.FilteredOut("失败记录正在重试")
         }
@@ -152,7 +155,7 @@ class TransactionPipeline(
             )
         )
         expenseId
-    }
+    }.also { AppLogger.i("Pipeline", "主动识图已入账 账单ID=$it") }
 
     /**
      * 手动输入记账：直接创建新账单 + 1 条 MANUAL 凭证。
@@ -236,8 +239,18 @@ class TransactionPipeline(
             val decision = try {
                 decisionEngine.decide(input, snapshot, settings)
             } catch (e: RecognitionException) {
-                return saveOrUpdateFailed(input, fingerprint, e.message.orEmpty(), failedItemId)
+                val outcome = saveOrUpdateFailed(input, fingerprint, e.message.orEmpty(), failedItemId)
+                logOutcome(outcome)
+                return outcome
             }
+            val action = when (decision.action) {
+                is NotificationAction.Create -> "CREATE"
+                is NotificationAction.Merge -> "MERGE"
+                is NotificationAction.Refund -> "REFUND"
+                is NotificationAction.Defer -> "DEFER"
+                is NotificationAction.Ignore -> "IGNORE"
+            }
+            AppLogger.i("Pipeline", "${input.appName} 决策=$action 第 $attempt 次")
 
             val committed = commitMutex.withLock {
                 store.runInTransaction {
@@ -254,11 +267,27 @@ class TransactionPipeline(
                 }
             }
             if (committed != null) {
+                logOutcome(committed.outcome)
                 committed.afterCommit?.invoke()
                 return committed.outcome
             }
+            AppLogger.i("Pipeline", "发现并发写入，重新识别 候选账单数=${conflicts.size}")
         }
         error("通知决策超过复查次数")
+    }
+
+    private fun logOutcome(outcome: PipelineOutcome) {
+        // AI 理由和错误文案可能包含交易原文，日志仅取动作和本地数据库 ID。
+        when (outcome) {
+            is PipelineOutcome.CreatedNew -> AppLogger.i("Pipeline", "已新建 账单ID=${outcome.expenseId}")
+            is PipelineOutcome.MatchedExisting -> AppLogger.i("Pipeline", "已合并 账单ID=${outcome.expenseId} 凭证ID=${outcome.evidenceId}")
+            is PipelineOutcome.RefundApplied -> AppLogger.i("Pipeline", "已处理退款 账单ID=${outcome.expenseId} 全额冲销=${outcome.isFullReversal}")
+            is PipelineOutcome.PendingReview -> AppLogger.i("Pipeline", "待确认 凭证ID=${outcome.evidenceId} 候选数=${outcome.candidateIds.size}")
+            is PipelineOutcome.IgnoredNonExpense -> AppLogger.i("Pipeline", "已忽略该事件")
+            is PipelineOutcome.FailedQueued -> AppLogger.w("Pipeline", "识别失败，已保存到失败队列 记录ID=${outcome.failedItemId}")
+            is PipelineOutcome.FilteredOut -> AppLogger.d("Pipeline", "跳过已处理的失败记录")
+            is PipelineOutcome.Deduplicated -> AppLogger.d("Pipeline", "已去重")
+        }
     }
 
     private suspend fun newConflicts(
@@ -339,9 +368,14 @@ class TransactionPipeline(
         return Committed(PipelineOutcome.PendingReview(id, ids, reason))
     }
 
+    private suspend fun guardedPending(evidence: TransactionEvidence, ids: List<Long>, reason: String): Committed {
+        AppLogger.w("Pipeline", "本地校验拦截：$reason")
+        return pending(evidence, ids, reason)
+    }
+
     private suspend fun merge(action: NotificationAction.Merge, evidence: TransactionEvidence, postTime: Long): Committed {
         val target = store.getExpenseById(action.targetExpenseId)
-        if (target == null || target.isRefunded) return pending(evidence, emptyList(), "目标已删除或冲销")
+        if (target == null || target.isRefunded) return guardedPending(evidence, emptyList(), "目标已删除或冲销")
         val sources = store.getEvidencesForExpense(target.id)
         val sameOrder = sameOrder(evidence.orderNo, target, sources)
         val amount = evidence.amountMinor
@@ -358,7 +392,7 @@ class TransactionPipeline(
                 ) -> "实付差额不符合立减条件"
             else -> null
         }
-        if (blocked != null) return pending(evidence, listOf(target.id), blocked)
+        if (blocked != null) return guardedPending(evidence, listOf(target.id), blocked)
         val now = evidence.receivedAt
         var updated = ExpenseFieldReconciler.mergeEvidenceIntoExpense(target, evidence.withFields(action.extracted), now)
         val corrected = amount < target.amountMinor && ExpenseField.AMOUNT !in target.userLockedFields
@@ -396,10 +430,10 @@ class TransactionPipeline(
             }
         }
         val target = store.getExpenseById(targetId)
-            ?: return pending(evidence, emptyList(), "退款目标已删除或已合并")
+            ?: return guardedPending(evidence, emptyList(), "退款目标已删除或已合并")
         if (target.isRefunded) return Committed(PipelineOutcome.IgnoredNonExpense("原消费账单已全额冲销"))
         if (target.transactionType != TransactionType.EXPENSE || target.currency != evidence.currency) {
-            return pending(evidence, listOf(target.id), "退款币种或目标收支类型不符")
+            return guardedPending(evidence, listOf(target.id), "退款币种或目标收支类型不符")
         }
         val duplicate = store.getEvidencesForExpense(target.id).any { existing ->
             if (existing.transactionType != TransactionType.INCOME || existing.categoryPrimary != "退款" ||
@@ -416,7 +450,7 @@ class TransactionPipeline(
             }
         }
         if (duplicate) return Committed(PipelineOutcome.IgnoredNonExpense("已有同额退款凭证"))
-        if (amount > target.amountMinor) return pending(evidence, listOf(target.id), "退款超过当前实付金额")
+        if (amount > target.amountMinor) return guardedPending(evidence, listOf(target.id), "退款超过当前实付金额")
         val full = amount == target.amountMinor
         val description = if (full) "已全额退款冲销 $formatted" else "已部分退款 $formatted"
         store.updateExpense(target.copy(

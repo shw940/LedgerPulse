@@ -14,6 +14,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.solstice.ledger.MainActivity
 import com.solstice.ledger.R
+import com.solstice.ledger.core.log.AppLogger
 
 /**
  * 可选前台保活服务，减少国产 ROM 后台回收通知监听服务的概率。
@@ -48,7 +49,13 @@ class KeepAliveService : Service() {
             0
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, foregroundType)
+        AppLogger.i("KeepAlive", "前台保活服务已启动")
         return START_STICKY
+    }
+
+    override fun onDestroy() {
+        AppLogger.i("KeepAlive", "前台保活服务已销毁")
+        super.onDestroy()
     }
 
     private fun ensureChannel() {

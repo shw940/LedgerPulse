@@ -12,6 +12,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.solstice.ledger.R
+import com.solstice.ledger.core.log.AppLogger
 import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.store.LedgerStore
 import kotlinx.coroutines.CoroutineScope
@@ -41,18 +42,27 @@ class AndroidReminderScheduler(
 
     override fun scheduleReminder(expenseId: Long, delayMillis: Long) {
         // 如果已为该账单安排过提醒，不顺延原窗口时间
-        if (jobs.containsKey(expenseId)) return
+        if (jobs.containsKey(expenseId)) {
+            AppLogger.d("Reminder", "汇总提醒已安排 账单ID=$expenseId")
+            return
+        }
 
         val job = scope.launch {
             try {
                 delay(delayMillis.coerceAtLeast(1_000L))
-                val expense = store.getExpenseById(expenseId) ?: return@launch
+                val expense = store.getExpenseById(expenseId)
+                if (expense == null) {
+                    AppLogger.d("Reminder", "账单已删除，跳过汇总提醒 账单ID=$expenseId")
+                    return@launch
+                }
                 if (expense.reminderHandled || expense.editedByUser) {
+                    AppLogger.d("Reminder", "跳过汇总提醒 账单ID=$expenseId 已处理=${expense.reminderHandled} 已编辑=${expense.editedByUser}")
                     return@launch
                 }
                 val evidences = store.getEvidencesForExpense(expenseId)
                 // 仅在真正发生过合并（关联凭证 >= 2）时通知用户
                 if (evidences.size < 2) {
+                    AppLogger.d("Reminder", "凭证不足，跳过汇总提醒 账单ID=$expenseId")
                     return@launch
                 }
                 postSummaryNotification(expense.id, expense.merchant, expense.amountMinor, expense.currency, expense.categoryDisplay(), evidences.size)
@@ -75,7 +85,10 @@ class AndroidReminderScheduler(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
+            if (!granted) {
+                AppLogger.w("Reminder", "缺少通知权限，跳过即时提醒 账单ID=$expenseId")
+                return
+            }
         }
         val openIntent = openExpenseIntentFactory(expenseId)
         val notifId = 40_000 + (expenseId % 10_000).toInt()
@@ -94,6 +107,7 @@ class AndroidReminderScheduler(
             .addAction(0, "查看核对", pendingIntent)
             .build()
         NotificationManagerCompat.from(context).notify(notifId, notification)
+        AppLogger.d("Reminder", "即时提醒已发送 账单ID=$expenseId")
     }
 
     private fun ensureNotificationChannel() {
@@ -123,7 +137,10 @@ class AndroidReminderScheduler(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
+            if (!granted) {
+                AppLogger.w("Reminder", "缺少通知权限，跳过汇总提醒 账单ID=$expenseId")
+                return
+            }
         }
 
         val amountStr = MoneyFormatters.formatAmount(amountMinor, currency, withMinus = true)
@@ -151,6 +168,7 @@ class AndroidReminderScheduler(
             .build()
 
         NotificationManagerCompat.from(context).notify(notificationIdFor(expenseId), notification)
+        AppLogger.d("Reminder", "汇总提醒已发送 账单ID=$expenseId 凭证数=$evidenceCount")
     }
 
     private fun notificationIdFor(expenseId: Long): Int = 30_000 + (expenseId % 10_000).toInt()

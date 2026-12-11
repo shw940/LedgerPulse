@@ -9,6 +9,9 @@ import com.solstice.ledger.core.ai.OpenAiCompatibleClient
 import com.solstice.ledger.core.apps.InstalledAppSource
 import com.solstice.ledger.core.ledger.AndroidReminderScheduler
 import com.solstice.ledger.core.ledger.ExpenseManager
+import com.solstice.ledger.core.log.AndroidLogSupport
+import com.solstice.ledger.core.log.AppLogger
+import com.solstice.ledger.core.log.RollingLogStore
 import com.solstice.ledger.core.store.LedgerDatabase
 import com.solstice.ledger.core.store.LedgerStore
 import com.solstice.ledger.core.store.RoomLedgerStore
@@ -29,6 +32,8 @@ class LedgerApp : Application() {
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    lateinit var logStore: RollingLogStore
+        private set
     lateinit var settingsRepository: SettingsRepository
         private set
     lateinit var store: LedgerStore
@@ -52,6 +57,7 @@ class LedgerApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        logStore = AndroidLogSupport.initialize(this)
         settingsRepository = SettingsRepository(this)
         val db = LedgerDatabase.getInstance(this)
         store = RoomLedgerStore(db)
@@ -126,8 +132,13 @@ class LedgerApp : Application() {
         // 若系统已授予通知使用权但服务尚未绑定（如覆盖安装后），自动请求系统重绑
         NotificationPermissionHelper.requestRebindIfPermitted(this)
 
-        if (settingsRepository.current.keepAliveEnabled) {
+        val settings = settingsRepository.current
+        AppLogger.i("App", "启动版本=${updateManager.currentVersionName()} 监听=${settings.listenerEnabled} " +
+            "监听应用数=${settings.monitoredPackages.size} 短信直收=${settings.smsDirectListenEnabled} " +
+            "保活=${settings.keepAliveEnabled} AI已配置=${settings.modelConfig.isConfigured}")
+        if (settings.keepAliveEnabled) {
             runCatching { KeepAliveService.start(this) }
+                .onFailure { AppLogger.w("KeepAlive", "保活启动失败", it) }
         }
     }
 }

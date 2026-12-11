@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.solstice.ledger.core.ai.ImagePayload
+import com.solstice.ledger.core.log.AppLogger
 import com.solstice.ledger.core.media.ImageTranscoder
 import com.solstice.ledger.core.model.CategoryTaxonomy
 import com.solstice.ledger.core.model.ExtractedTransaction
@@ -167,6 +168,7 @@ internal class CaptureDraftViewModel private constructor(
                 if (isActive) mutableState.update { it.copy(bannerState = null) }
                 throw e
             } catch (e: Exception) {
+                AppLogger.w("Screenshot", "单笔识图失败 images=${selected.size} 异常=${e.javaClass.simpleName}")
                 setBanner(RecognizeBannerTone.ERROR, "识别失败：${e.message ?: "请检查多模态模型配置"}")
             }
         }

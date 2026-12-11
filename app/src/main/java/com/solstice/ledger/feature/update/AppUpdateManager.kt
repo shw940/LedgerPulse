@@ -12,6 +12,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.solstice.ledger.R
+import com.solstice.ledger.core.log.AppLogger
 import com.solstice.ledger.core.model.AppUpdateConfig
 import com.solstice.ledger.core.model.AppUpdateUiState
 import com.solstice.ledger.core.model.AppVersionComparator
@@ -125,7 +126,7 @@ class AppUpdateManager(
         val ready = _state.value as? AppUpdateUiState.ReadyToInstall ?: return
         val file = File(ready.apkFilePath)
         if (file.exists() && file.length() > 0L) {
-            AppUpdateInstaller.launchApkInstaller(activityContext, file)
+            launchInstaller(activityContext, file)
         }
     }
 
@@ -166,9 +167,11 @@ class AppUpdateManager(
                     settingsRepository.update { it.copy(lastUpdateCheckAt = now) }
 
                     if (release != null && AppVersionComparator.isNewer(release.tagName, currentVersion)) {
+                        AppLogger.i("Update", "发现新版本 ${release.displayTag} 当前=$currentVersion 手动检查=$manual")
                         val cached = findValidCachedApk(release)
                         if (!manual && release.tagName.equals(settingsRepository.current.ignoredUpdateTag, ignoreCase = true)) {
                             // 已忽略此版本：冷启动不打扰、不挂红点
+                            AppLogger.i("Update", "已按设置忽略该版本")
                             _badgeRelease.value = null
                             _state.value = AppUpdateUiState.Idle
                         } else {
@@ -189,6 +192,7 @@ class AppUpdateManager(
                             _sheetVisible.value = true
                         }
                     } else {
+                        AppLogger.i("Update", "检查完成，无可用更新 当前=$currentVersion 手动检查=$manual")
                         _badgeRelease.value = null
                         _state.value = if (manual) {
                             AppUpdateUiState.UpToDate(currentVersion = currentVersion, checkedAt = now)
@@ -198,6 +202,7 @@ class AppUpdateManager(
                     }
                 },
                 onFailure = { error ->
+                    AppLogger.w("Update", "检查更新失败：${error.javaClass.simpleName} 手动检查=$manual")
                     if (manual) {
                         _state.value = AppUpdateUiState.Error(
                             message = mapNetworkError(error),
@@ -247,7 +252,11 @@ class AppUpdateManager(
         val release = currentRelease() ?: return
         val downloadUrl = release.apkDownloadUrl
         if (downloadUrl.isNullOrBlank()) {
-            AppUpdateInstaller.openInBrowser(appContext, release.htmlUrl)
+            if (AppUpdateInstaller.openInBrowser(appContext, release.htmlUrl)) {
+                AppLogger.i("Update", "无 APK 附件，已打开下载页")
+            } else {
+                AppLogger.w("Update", "无 APK 附件，打开下载页失败")
+            }
             return
         }
         if (downloadJob?.isActive == true) return
@@ -256,6 +265,7 @@ class AppUpdateManager(
         // 若本地已有校验完整的同版本 APK，直接进入待安装态
         val existing = findValidCachedApk(release)
         if (existing != null) {
+            AppLogger.i("Update", "已复用缓存安装包 版本=${release.displayTag}")
             _state.value = AppUpdateUiState.ReadyToInstall(
                 release = release,
                 currentVersion = currentVersion,
@@ -265,6 +275,7 @@ class AppUpdateManager(
         }
 
         downloadJob = scope.launch {
+            AppLogger.i("Update", "开始下载 版本=${release.displayTag}")
             _state.value = AppUpdateUiState.Downloading(
                 release = release,
                 currentVersion = currentVersion,
@@ -351,10 +362,12 @@ class AppUpdateManager(
                     currentVersion = currentVersion,
                     apkFilePath = targetFile.absolutePath
                 )
+                AppLogger.i("Update", "下载完成 版本=${release.displayTag} 字节数=${targetFile.length()}")
                 onDownloadCompleted(release, targetFile)
             } catch (e: Throwable) {
                 runCatching { partFile.delete() }
                 if (e is CancellationException || !currentCoroutineContext().isActive) {
+                    AppLogger.i("Update", "下载已取消")
                     _state.value = AppUpdateUiState.Available(
                         release = release,
                         currentVersion = currentVersion,
@@ -362,6 +375,7 @@ class AppUpdateManager(
                     )
                     return@launch
                 }
+                AppLogger.w("Update", "下载失败：${e.javaClass.simpleName}")
                 _state.value = AppUpdateUiState.Error(
                     message = mapNetworkError(e),
                     release = release,
@@ -401,9 +415,13 @@ class AppUpdateManager(
      */
     fun triggerInstall(activityContext: Context): InstallTriggerOutcome {
         val ready = _state.value as? AppUpdateUiState.ReadyToInstall
-            ?: return InstallTriggerOutcome.FileMissing
+        if (ready == null) {
+            AppLogger.w("Update", "触发安装失败，安装包尚未就绪")
+            return InstallTriggerOutcome.FileMissing
+        }
         val file = File(ready.apkFilePath)
         if (!file.exists() || file.length() <= 0L) {
+            AppLogger.w("Update", "触发安装失败，缓存安装包缺失")
             _state.value = AppUpdateUiState.Available(
                 release = ready.release,
                 currentVersion = ready.currentVersion,
@@ -413,11 +431,15 @@ class AppUpdateManager(
         }
         if (!AppUpdateInstaller.canInstallPackages(activityContext)) {
             awaitingInstallPermission = true
-            AppUpdateInstaller.openUnknownSourcesSettings(activityContext)
+            if (AppUpdateInstaller.openUnknownSourcesSettings(activityContext)) {
+                AppLogger.i("Update", "已打开安装授权页")
+            } else {
+                AppLogger.w("Update", "打开安装授权页失败")
+            }
             return InstallTriggerOutcome.PermissionRequested
         }
         awaitingInstallPermission = false
-        val launched = AppUpdateInstaller.launchApkInstaller(activityContext, file)
+        val launched = launchInstaller(activityContext, file)
         return if (launched.isSuccess) {
             NotificationManagerCompat.from(appContext).cancel(UPDATE_NOTIFICATION_ID)
             InstallTriggerOutcome.InstallerLaunched
@@ -425,6 +447,11 @@ class AppUpdateManager(
             InstallTriggerOutcome.Failed(launched.exceptionOrNull()?.message ?: "无法拉起系统安装器")
         }
     }
+
+    private fun launchInstaller(context: Context, file: File): Result<Unit> =
+        AppUpdateInstaller.launchApkInstaller(context, file)
+            .onSuccess { AppLogger.i("Update", "已拉起系统安装器") }
+            .onFailure { AppLogger.w("Update", "拉起系统安装器失败：${it.javaClass.simpleName}") }
 
     /**
      * 处理来自「下载完成」系统通知的点击事件（即使进程重建也能安全校验缓存路径并拉起安装）
@@ -447,7 +474,7 @@ class AppUpdateManager(
             }.getOrDefault(false)
             if (isInsideUpdatesDir && candidate.exists() && candidate.isFile && candidate.length() > 0L) {
                 if (AppUpdateInstaller.canInstallPackages(activityContext)) {
-                    AppUpdateInstaller.launchApkInstaller(activityContext, candidate)
+                    launchInstaller(activityContext, candidate)
                 } else {
                     openUpdateSheet()
                 }
@@ -462,7 +489,7 @@ class AppUpdateManager(
             if (_sheetVisible.value) {
                 // 弹窗在前台：若已有安装权限直接拉起系统安装器；否则弹窗原地显示「前往授权并安装」
                 if (AppUpdateInstaller.canInstallPackages(appContext)) {
-                    AppUpdateInstaller.launchApkInstaller(appContext, apkFile)
+                    launchInstaller(appContext, apkFile)
                 }
             } else {
                 // 后台下载且用户正在应用内记账：弹底部提示条一键安装

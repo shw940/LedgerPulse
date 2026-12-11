@@ -1,5 +1,7 @@
 package com.solstice.ledger.core.ai
 
+import com.solstice.ledger.core.log.AppLogger
+import com.solstice.ledger.core.log.LogSanitizer
 import com.solstice.ledger.core.model.AiEndpointConfig
 import com.solstice.ledger.core.model.AiSettings
 import kotlinx.coroutines.CancellationException
@@ -57,7 +59,24 @@ class OpenAiCompatibleClient(
         val messages = JSONArray()
             .put(JSONObject().put("role", "system").put("content", systemPrompt))
             .put(JSONObject().put("role", "user").put("content", userContent))
-        val choice = postChat(config, messages, options, vision = userContent is JSONArray)
+        val vision = userContent is JSONArray
+        val metadata = "模型=${LogSanitizer.withoutSecret(config.modelId, config.apiKey)} vision=$vision"
+        val started = System.nanoTime()
+        fun elapsedMs() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+        try {
+            val choice = postChat(config, messages, options, vision)
+            val text = readChatContent(choice)
+            AppLogger.i("AI", "postChat 成功 $metadata 耗时=${elapsedMs()}ms")
+            return text
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLogger.w("AI", "postChat 失败 $metadata 耗时=${elapsedMs()}ms 原因=${failureSummary(e)}")
+            throw e
+        }
+    }
+
+    private fun readChatContent(choice: JSONObject): String {
         when (choice.optNonNullString("finish_reason")) {
             "length" -> throw RecognitionException("模型输出被长度截断 (finish_reason=length)")
             "content_filter" -> throw RecognitionException("模型输出被内容过滤 (finish_reason=content_filter)")
@@ -88,7 +107,8 @@ class OpenAiCompatibleClient(
         AiEndpointResolver.parseModelList(rawBody).ifEmpty {
             throw RecognitionException("接口返回成功，但未解析出可用模型")
         }
-    }
+    }.onSuccess { AppLogger.i("AI", "模型列表获取成功 数量=${it.size}") }
+        .onFailure { AppLogger.w("AI", "模型列表获取失败：${failureSummary(it)}") }
 
     override suspend fun testMultimodalConnection(config: AiEndpointConfig): Result<String> = connectionResult {
         val reply = chatVision(
@@ -102,6 +122,15 @@ class OpenAiCompatibleClient(
             throw RecognitionException("未通过多模态校验（模型回复：${reply.take(24)}），请选择支持图像识别的多模态模型")
         }
         "多模态连接通过（${config.modelId}）"
+    }.onSuccess { AppLogger.i("AI", "多模态连接验证成功") }
+        .onFailure { AppLogger.w("AI", "多模态连接验证失败：${failureSummary(it)}") }
+
+    // HTTP 错误消息和 JSON 解析异常可能回显请求或响应正文。
+    private fun failureSummary(error: Throwable): String = when (val cause = error.cause ?: error) {
+        is HttpStatusException -> "HTTP ${cause.statusCode}"
+        is org.json.JSONException -> "响应 JSON 格式错误"
+        is RecognitionException -> "配置或响应内容未通过校验"
+        else -> cause.javaClass.simpleName
     }
 
     private inline fun <T> connectionResult(block: () -> T): Result<T> = try {
@@ -170,11 +199,13 @@ class OpenAiCompatibleClient(
                     UNSUPPORTED_PARAMETER.containsMatchIn(e.rawBody)) {
                     unsupportedJson.add(modalityKey)
                     sendJson = false
+                    AppLogger.w("AI", "HTTP ${e.statusCode} 不支持 json_object，降级重试 vision=$vision")
                     continue
                 }
                 val isContextWindow = CONTEXT_WINDOW_ERROR.containsMatchIn(e.rawBody)
                 val nextTokens = resolveNextMaxTokens(e.statusCode, e.rawBody, maxTokens)
                     ?: throw RecognitionException(e.message.orEmpty(), e)
+                AppLogger.w("AI", "HTTP ${e.statusCode} 调整 $tokenField：$maxTokens → ${if (nextTokens == OMIT_TOKEN_FIELD) "省略" else nextTokens.toString()}")
                 maxTokens = nextTokens
                 if (!isContextWindow) {
                     staticTokenCapStepped = true
@@ -211,7 +242,9 @@ class OpenAiCompatibleClient(
                     throw RecognitionException("网络异常：${e.message ?: "请检查网络或 Base URL"}", e)
                 }
                 http.connectionPool.evictAll()
-                delay(delays.next())
+                val delayMs = delays.next()
+                AppLogger.w("AI", "网络请求重试 等待=${delayMs}ms 原因=${e.javaClass.simpleName}")
+                delay(delayMs)
             }
         }
     }

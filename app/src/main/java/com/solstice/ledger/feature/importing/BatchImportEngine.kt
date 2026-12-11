@@ -1,5 +1,6 @@
 package com.solstice.ledger.feature.importing
 
+import com.solstice.ledger.core.log.AppLogger
 import com.solstice.ledger.core.model.CategoryTaxonomy
 import com.solstice.ledger.core.model.EvidenceMatchStatus
 import com.solstice.ledger.core.model.EvidenceSourceType
@@ -49,8 +50,10 @@ class BatchImportEngine(
     ): BatchRunSummary {
         val coroutineContext = currentCoroutineContext()
         coroutineContext.ensureActive()
+        AppLogger.i("BatchImport", "开始批量识别 分片数=${chunks.size}")
         if (chunks.isEmpty()) {
             return BatchRunSummary(items = existingItems, failedChunks = emptyList(), cancelled = isStopRequested())
+                .also(::logSummary)
         }
 
         val existingExpenses = existingExpensesOverride ?: store.getAllExpenses()
@@ -109,6 +112,7 @@ class BatchImportEngine(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
+                AppLogger.w("BatchImport", "分片 ${completed + 1}/${chunks.size} 识别失败：${e.javaClass.simpleName}")
                 failed.add(
                     FailedBatchChunk(
                         chunk = chunk,
@@ -128,7 +132,13 @@ class BatchImportEngine(
         }
 
         coroutineContext.ensureActive()
-        return buildSummary(cancelled)
+        return buildSummary(cancelled).also(::logSummary)
+    }
+
+    private fun logSummary(summary: BatchRunSummary) {
+        val valid = summary.items.count { it.status == BatchCandidateStatus.VALID }
+        AppLogger.i("BatchImport", "识别结束 有效=$valid 跳过=${summary.items.size - valid} " +
+            "失败分片=${summary.failedChunks.size} 已取消=${summary.cancelled}")
     }
 
     suspend fun retryFailedChunks(
@@ -172,6 +182,7 @@ class BatchImportEngine(
     suspend fun commitSelected(items: List<BatchImportItem>): BatchCommitResult {
         val toCommit = items.filter { it.selected && it.amountMinor > 0L }
         if (toCommit.isEmpty()) {
+            AppLogger.i("BatchImport", "入库完成 笔数=0")
             return BatchCommitResult(importedCount = 0, latestOccurredAt = null)
         }
 
@@ -231,6 +242,7 @@ class BatchImportEngine(
         }
 
         store.insertBatch(pairs)
+        AppLogger.i("BatchImport", "入库完成 笔数=${pairs.size}")
         val latest = toCommit.maxOfOrNull { it.occurredAt }
         return BatchCommitResult(
             importedCount = pairs.size,
