@@ -6,7 +6,9 @@ app/build/
 local.properties
 keystore.properties
 .idea/
-.agents/
+.agents/*
+!.agents/environment.json
+!.agents/setup.sh
 *.iml
 .DS_Store
 captures/
