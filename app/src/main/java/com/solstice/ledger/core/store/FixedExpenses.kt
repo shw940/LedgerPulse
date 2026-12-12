@@ -8,13 +8,14 @@ import com.solstice.ledger.feature.autocapture.TransactionPipeline
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.YearMonth
 import java.time.ZoneId
 
 enum class RepeatPeriod(val label: String) { DAILY("每天"), WEEKLY("每周"), MONTHLY("每月") }
 
-// 日历计划只存当地日序号。始终以原始起始日为锚点，2 月截短不影响 3 月。
+// 日历计划按当地日期和时分重复。始终以原始起始日为锚点，2 月截短不影响 3 月。
 @Entity(tableName = "fixed_plans")
 data class FixedPlan(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -26,9 +27,16 @@ data class FixedPlan(
     val startDay: Long,
     val period: RepeatPeriod,
     val paused: Boolean = false,
-    val activeFrom: Long = startDay
+    val activeFrom: Long = startDay,
+    // 旧计划没有指定时刻，仍按确认时刻入账。
+    val startMinute: Int? = null,
+    @ColumnInfo(defaultValue = "''") val note: String = ""
 ) {
     fun start(): LocalDate = LocalDate.ofEpochDay(startDay)
+
+    fun time(): LocalTime? = startMinute?.let { LocalTime.of(it / 60, it % 60) }
+    fun title(): String = name.ifBlank { secondary.ifBlank { category } }
+    fun scheduleLabel(): String = listOfNotNull(cycleLabel(), time()?.toString()).joinToString(" ")
 
     fun cycleLabel(): String = when (period) {
         RepeatPeriod.DAILY -> "每天"
@@ -69,6 +77,8 @@ data class FixedPlan(
 data class FixedDecision(val planId: Long, val day: Long, val expenseId: Long?)
 
 data class DueExpense(val plan: FixedPlan, val date: LocalDate) {
+    fun isDue(now: LocalDateTime): Boolean = date.atTime(plan.time() ?: LocalTime.MIN) <= now
+
     fun matches(expense: Expense) = !expense.isRefunded && expense.transactionType == TransactionType.EXPENSE &&
         expense.amountMinor == plan.amount && expense.currency == plan.currency &&
         LedgerTimeFormatters.toLocalDate(expense.occurredAt) == date
@@ -113,7 +123,8 @@ class FixedExpenses(private val db: LedgerDatabase, private val pipeline: Transa
     val schedule = combine(dao.observePlans(), dao.observeDecisions(), ::FixedSchedule)
 
     suspend fun save(plan: FixedPlan) {
-        require(plan.amount > 0 && plan.name.isNotBlank())
+        require(plan.amount > 0 && plan.category.isNotBlank())
+        require(plan.startMinute == null || plan.startMinute in 0 until 1440)
         if (plan.id == 0L) dao.insert(plan) else check(dao.update(plan) == 1)
     }
 
@@ -127,8 +138,8 @@ class FixedExpenses(private val db: LedgerDatabase, private val pipeline: Transa
         val day = date.toEpochDay()
         check(dao.plan(plan.id) == plan && plan.occurs(date))
         dao.decision(plan.id, day)?.let { return@withTransaction it.expenseId }
-        val today = LocalDate.now()
-        require(skip || date <= today)
+        val now = LocalDateTime.now()
+        require(skip || due.isDue(now))
         val id = when {
             skip -> null
             existingId != null -> {
@@ -139,7 +150,8 @@ class FixedExpenses(private val db: LedgerDatabase, private val pipeline: Transa
             else -> pipeline.createManualExpense(
                 amountMinor = plan.amount, currency = plan.currency, merchant = plan.name,
                 categoryPrimary = plan.category, categorySecondary = plan.secondary,
-                occurredAt = date.atTime(LocalTime.now()).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                note = plan.note,
+                occurredAt = date.atTime(plan.time() ?: now.toLocalTime()).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
             )
         }
         dao.record(FixedDecision(plan.id, day, id))

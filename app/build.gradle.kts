@@ -35,8 +35,8 @@ android {
         applicationId = "com.solstice.ledger"
         minSdk = 26
         targetSdk = 34
-        versionCode = 19
-        versionName = "1.6.0-beta.1"
+        versionCode = 20
+        versionName = "1.6.0-beta.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

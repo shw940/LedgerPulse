@@ -2,7 +2,7 @@ package com.solstice.ledger.core.model
 
 import androidx.compose.runtime.Immutable
 
-/** 快记与补充信息共用的内存草稿。识图结果必须在确认页保存。 */
+/** 手动输入与识图共用的内存草稿，核对保存后才写入账本。 */
 @Immutable
 data class PendingExpenseDraft(
     val transactionType: TransactionType,

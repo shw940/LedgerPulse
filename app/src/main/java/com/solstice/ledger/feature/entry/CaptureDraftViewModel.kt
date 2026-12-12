@@ -14,14 +14,18 @@ import com.solstice.ledger.core.model.CategoryTaxonomy
 import com.solstice.ledger.core.model.ExtractedTransaction
 import com.solstice.ledger.core.model.PendingExpenseDraft
 import com.solstice.ledger.core.model.TransactionType
+import com.solstice.ledger.core.store.FixedPlan
+import com.solstice.ledger.core.store.RepeatPeriod
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -34,99 +38,81 @@ internal enum class RecognizeBannerTone { LOADING, SUCCESS, ERROR }
 internal data class RecognizeBannerState(val tone: RecognizeBannerTone, val message: String)
 
 internal data class CaptureEntryUiState(
-    val transactionType: TransactionType = TransactionType.EXPENSE,
-    val categoryPrimary: String = CategoryTaxonomy.defaultCategory(transactionType),
-    val categorySecondary: String = "",
+    val draft: PendingExpenseDraft,
     val expression: String = "",
-    val currency: String = "CNY",
-    val occurredAt: Long = System.currentTimeMillis(),
+    val period: RepeatPeriod? = null,
+    val editingPlan: FixedPlan? = null,
     val bannerState: RecognizeBannerState? = null,
-    val autoPickerConsumed: Boolean = false,
-    val pendingDraft: PendingExpenseDraft? = null
+    val autoPickerConsumed: Boolean = false
 ) {
     val isRecognizing: Boolean get() = bannerState?.tone == RecognizeBannerTone.LOADING
-    val vlmMerchant: String get() = pendingDraft?.merchant.orEmpty()
-    val vlmItemSummary: String get() = pendingDraft?.itemSummary.orEmpty()
-    val vlmFundingAccount: String get() = pendingDraft?.fundingAccount.orEmpty()
-    val vlmNote: String get() = pendingDraft?.note.orEmpty()
-    val recognizerTag: String get() = pendingDraft?.recognizerTag.orEmpty()
-    val recognizedFromPhotos: Boolean get() = pendingDraft?.fromScreenshot == true
+    val amount: Long? get() = when (expression.lastOrNull()) {
+        '+', '-' -> null
+        else -> LedgerCalculator.evaluateToMinor(expression)
+    }
 
-    fun withDraft(draft: PendingExpenseDraft, expression: String) = copy(
-        transactionType = draft.transactionType,
-        categoryPrimary = draft.categoryPrimary,
-        categorySecondary = draft.categorySecondary,
-        expression = expression,
-        currency = draft.currency,
-        occurredAt = draft.occurredAt,
-        pendingDraft = draft
-    )
-}
+    fun switchType(type: TransactionType, category: QuickCategory): CaptureEntryUiState {
+        if (editingPlan != null || draft.fromScreenshot || type == draft.transactionType) return this
+        return copy(
+            draft = draft.copy(transactionType = type, categoryPrimary = category.primary,
+                categorySecondary = category.secondary),
+            period = null, bannerState = null
+        )
+    }
 
-internal sealed interface CaptureFlowEvent {
-    data object NavigateToConfirm : CaptureFlowEvent
-    data class ShowMessage(val message: String) : CaptureFlowEvent
+    fun toPlan(today: LocalDate): FixedPlan {
+        require(draft.transactionType == TransactionType.EXPENSE && !draft.fromScreenshot)
+        val start = Instant.ofEpochMilli(draft.occurredAt).atZone(ZoneId.systemDefault())
+        val day = start.toLocalDate().toEpochDay()
+        return FixedPlan(
+            id = editingPlan?.id ?: 0L, name = draft.merchant.trim(), amount = requireNotNull(amount),
+            currency = draft.currency, category = draft.categoryPrimary, secondary = draft.categorySecondary,
+            startDay = day, period = requireNotNull(period), paused = editingPlan?.paused == true,
+            activeFrom = if (editingPlan == null) day else today.toEpochDay(),
+            startMinute = start.hour * 60 + start.minute, note = draft.note.trim()
+        )
+    }
+
+    companion object {
+        fun newEntry(
+            type: TransactionType, category: QuickCategory, occurredAt: Long = System.currentTimeMillis(),
+            fixed: Boolean = false
+        ) = CaptureEntryUiState(
+            draft = PendingExpenseDraft(type, 0, "CNY", categoryPrimary = category.primary,
+                categorySecondary = category.secondary, occurredAt = occurredAt),
+            period = RepeatPeriod.MONTHLY.takeIf { fixed && type == TransactionType.EXPENSE }
+        )
+
+        fun edit(plan: FixedPlan) = CaptureEntryUiState(
+            draft = PendingExpenseDraft(
+                transactionType = TransactionType.EXPENSE, amountMinor = plan.amount, currency = plan.currency,
+                merchant = plan.name, categoryPrimary = plan.category, categorySecondary = plan.secondary,
+                note = plan.note, occurredAt = plan.start().atTime(plan.time() ?: LocalTime.now())
+                    .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            ),
+            expression = LedgerCalculator.formatMinor(plan.amount, plan.currency),
+            period = plan.period, editingPlan = plan
+        )
+    }
 }
 
 internal class CaptureDraftViewModel private constructor(
     private val appContext: Context,
-    private val recognizeScreenshots: suspend (List<ImagePayload>) -> ExtractedTransaction,
-    initialType: TransactionType
+    private val recognizeScreenshots: suspend (List<ImagePayload>) -> ExtractedTransaction
 ) : ViewModel() {
-    private val mutableState = MutableStateFlow(CaptureEntryUiState(transactionType = initialType))
+    private val mutableState = MutableStateFlow(
+        CaptureEntryUiState.newEntry(TransactionType.EXPENSE, QuickCategory("餐饮"))
+    )
     val uiState: StateFlow<CaptureEntryUiState> = mutableState.asStateFlow()
-
-    private val eventChannel = Channel<CaptureFlowEvent>(Channel.BUFFERED)
-    val events = eventChannel.receiveAsFlow()
     private var recognitionJob: Job? = null
 
-    /** 每次打开都创建新的会话，避免复用上一笔的金额、识图结果或识别回调。 */
-    fun start(type: TransactionType, category: QuickCategory? = null) {
+    fun start(entry: CaptureEntryUiState) {
         recognitionJob?.cancel()
-        while (eventChannel.tryReceive().isSuccess) { /* 丢弃已关闭会话的事件 */ }
-        mutableState.value = CaptureEntryUiState(
-            transactionType = type,
-            categoryPrimary = category?.primary ?: CategoryTaxonomy.defaultCategory(type),
-            categorySecondary = category?.secondary.orEmpty()
-        )
+        mutableState.value = entry
     }
 
-    fun setTransactionType(type: TransactionType) {
-        if (type == TransactionType.INCOME) {
-            recognitionJob?.cancel()
-            mutableState.update { it.copy(bannerState = null) }
-            if (mutableState.value.recognizedFromPhotos) {
-                mutableState.value = CaptureEntryUiState(transactionType = type, autoPickerConsumed = true)
-                return
-            }
-        }
-        mutableState.update { state ->
-            if (state.categoryPrimary in CategoryTaxonomy.categoriesFor(type)) {
-                state.copy(transactionType = type)
-            } else {
-                state.copy(
-                    transactionType = type,
-                    categoryPrimary = CategoryTaxonomy.defaultCategory(type),
-                    categorySecondary = ""
-                )
-            }
-        }
-    }
-
-    fun selectCategory(primary: String, secondary: String) {
-        mutableState.update { it.copy(categoryPrimary = primary, categorySecondary = secondary) }
-    }
-
-    fun updateExpression(next: String) {
-        mutableState.update { it.copy(expression = next) }
-    }
-
-    fun setCurrency(code: String) {
-        mutableState.update { it.copy(currency = code) }
-    }
-
-    fun setOccurredAt(millis: Long) {
-        mutableState.update { it.copy(occurredAt = millis) }
+    fun update(entry: CaptureEntryUiState) {
+        if (!uiState.value.isRecognizing) mutableState.value = entry
     }
 
     fun markAutoPickerConsumed() {
@@ -135,7 +121,7 @@ internal class CaptureDraftViewModel private constructor(
 
     fun recognizeUris(uris: List<Uri>) {
         val selected = uris.take(MAX_PICK_IMAGES)
-        if (selected.isEmpty() || uiState.value.transactionType != TransactionType.EXPENSE) return
+        if (selected.isEmpty() || uiState.value.draft.transactionType != TransactionType.EXPENSE || uiState.value.period != null) return
         recognitionJob?.cancel()
         recognitionJob = viewModelScope.launch {
             val message = if (selected.size == 1) "正在识别图片..." else "正在联合识别 ${selected.size} 张图片..."
@@ -170,18 +156,18 @@ internal class CaptureDraftViewModel private constructor(
                     itemSummary = extracted.itemSummary.trim(),
                     fundingAccount = extracted.fundingAccount.trim(),
                     note = extracted.note.trim(),
-                    occurredAt = extracted.occurredAt ?: uiState.value.occurredAt,
+                    occurredAt = extracted.occurredAt ?: uiState.value.draft.occurredAt,
                     fromScreenshot = true,
                     recognizerTag = extracted.recognizerTag
                 )
                 mutableState.update {
-                    it.withDraft(draft, LedgerCalculator.formatMinor(draft.amountMinor, draft.currency)).copy(
+                    it.copy(
+                        draft = draft, expression = LedgerCalculator.formatMinor(draft.amountMinor, draft.currency),
                         bannerState = RecognizeBannerState(
                             RecognizeBannerTone.SUCCESS, "已识别${draft.transactionType.label}，请核对后保存"
                         )
                     )
                 }
-                eventChannel.send(CaptureFlowEvent.NavigateToConfirm)
             } catch (e: CancellationException) {
                 if (isActive) mutableState.update { it.copy(bannerState = null) }
                 throw e
@@ -196,51 +182,14 @@ internal class CaptureDraftViewModel private constructor(
         mutableState.update { it.copy(bannerState = RecognizeBannerState(tone, message)) }
     }
 
-    fun prepareManualOrEditedDraft(allowEmpty: Boolean = false): PendingExpenseDraft? {
-        val state = uiState.value
-        val amount = LedgerCalculator.evaluateToMinor(state.expression)
-        if (amount == null && !(allowEmpty && state.expression.isBlank())) {
-            eventChannel.trySend(CaptureFlowEvent.ShowMessage("请输入大于 0 的金额"))
-            return null
-        }
-        val draft = PendingExpenseDraft(
-            transactionType = state.transactionType,
-            amountMinor = amount ?: 0L,
-            currency = state.currency,
-            merchant = state.vlmMerchant,
-            categoryPrimary = state.categoryPrimary,
-            categorySecondary = state.categorySecondary,
-            itemSummary = state.vlmItemSummary,
-            fundingAccount = state.vlmFundingAccount,
-            note = state.vlmNote,
-            occurredAt = state.occurredAt,
-            fromScreenshot = state.recognizedFromPhotos,
-            recognizerTag = state.recognizerTag
-        )
-        mutableState.update { it.copy(pendingDraft = draft) }
-        return draft
-    }
-
-    fun updatePendingDraft(updated: PendingExpenseDraft) {
-        mutableState.update { state ->
-            val expression = if (updated.amountMinor == state.pendingDraft?.amountMinor) {
-                state.expression
-            } else {
-                LedgerCalculator.formatMinor(updated.amountMinor, updated.currency)
-            }
-            state.withDraft(updated, expression)
-        }
-    }
-
     companion object {
         fun factory(
             appContext: Context,
-            recognizeScreenshots: suspend (List<ImagePayload>) -> ExtractedTransaction,
-            initialType: TransactionType = TransactionType.EXPENSE
+            recognizeScreenshots: suspend (List<ImagePayload>) -> ExtractedTransaction
         ): ViewModelProvider.Factory {
             val application = appContext.applicationContext
             return viewModelFactory {
-                initializer { CaptureDraftViewModel(application, recognizeScreenshots, initialType) }
+                initializer { CaptureDraftViewModel(application, recognizeScreenshots) }
             }
         }
     }

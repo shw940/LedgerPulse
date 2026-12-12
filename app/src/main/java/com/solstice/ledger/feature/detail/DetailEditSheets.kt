@@ -9,7 +9,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -403,9 +406,9 @@ internal fun DateTimeEditDialogs(
 
 /**
  * 一/二级分类选择抽屉：点一级展开二级托盘；点二级即提交并收起；
- * 只选一级时点右上「完成」或下滑关闭都会提交当前选择。
+ * 可仅选一级。返回或下滑取消，浏览分类不会覆盖原选择。
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun CategoryPickerSheet(
     type: TransactionType,
@@ -420,7 +423,7 @@ internal fun CategoryPickerSheet(
     val rows = remember(primaries) { primaries.chunked(4) }
     var selectedPrimary by remember { mutableStateOf(initialPrimary) }
     var selectedSecondary by remember { mutableStateOf(initialSecondary) }
-    var expandedPrimary by remember { mutableStateOf<String?>(initialPrimary) }
+    var expandedPrimary by remember { mutableStateOf<String?>(null) }
     var committed by remember { mutableStateOf(false) }
 
     fun finish(primary: String, secondary: String) {
@@ -438,7 +441,7 @@ internal fun CategoryPickerSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = { finish(selectedPrimary, selectedSecondary) },
+        onDismissRequest = onDismiss,
         sheetState = sheetState
     ) {
         Column(
@@ -541,10 +544,16 @@ internal fun CategoryPickerSheet(
                     exit = shrinkVertically(LedgerMotion.exitSpec()) + fadeOut(LedgerMotion.fadeSpec())
                 ) {
                     val primary = renderedPrimary ?: return@AnimatedVisibility
+                    val reveal = remember { BringIntoViewRequester() }
+                    LaunchedEffect(transition.currentState, primary) {
+                        if (transition.currentState == androidx.compose.animation.EnterExitState.Visible) {
+                            reveal.bringIntoView()
+                        }
+                    }
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp).bringIntoViewRequester(reveal)
                     ) {
                         AnimatedContent(
                             targetState = primary,
@@ -561,6 +570,12 @@ internal fun CategoryPickerSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                FilterChip(
+                                    selected = selectedPrimary == activeP && selectedSecondary.isBlank(),
+                                    enabled = activeP == expandedInRow,
+                                    onClick = { selectedSecondary = ""; confirmSelection() },
+                                    label = { Text("仅选$activeP") }
+                                )
                                 CategoryTaxonomy.subcategoriesFor(activeP, type).forEach { sub ->
                                     val subSelected = selectedPrimary == activeP && selectedSecondary == sub
                                     FilterChip(
@@ -568,12 +583,8 @@ internal fun CategoryPickerSheet(
                                         enabled = activeP == expandedInRow,
                                         onClick = {
                                             selectedPrimary = activeP
-                                            if (subSelected) {
-                                                selectedSecondary = ""
-                                            } else {
-                                                selectedSecondary = sub
-                                                confirmSelection()
-                                            }
+                                            selectedSecondary = sub
+                                            confirmSelection()
                                         },
                                         leadingIcon = if (subSelected) {
                                             {

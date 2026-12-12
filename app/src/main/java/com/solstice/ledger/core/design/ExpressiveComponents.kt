@@ -1,13 +1,9 @@
 package com.solstice.ledger.core.design
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,26 +50,14 @@ import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.material.icons.rounded.WorkOutline
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimePicker
-import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,11 +71,6 @@ import androidx.compose.ui.unit.dp
 import com.solstice.ledger.core.design.theme.LedgerSemanticColors
 import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.model.TransactionType
-import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalTime
-import java.time.ZoneId
-import java.time.ZoneOffset
 
 fun categoryIcon(
     primary: String,
@@ -255,89 +234,6 @@ fun MultiEvidenceBadge(count: Int, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onPrimaryContainer,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-        )
-    }
-}
-
-/**
- * 消费时间选择行：点击依次通过 Material 3 DatePicker 与 TimePicker 修改日期和时间。
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun EntryDateButton(epochMillis: Long, onEpochMillisChange: (Long) -> Unit) {
-    var showDatePicker by remember { mutableStateOf(false) }
-    var pendingDate by remember { mutableStateOf<LocalDate?>(null) }
-    val zone = ZoneId.systemDefault()
-    val currentZdt = remember(epochMillis) { Instant.ofEpochMilli(epochMillis).atZone(zone) }
-    val date = currentZdt.toLocalDate()
-    val today = LocalDate.now()
-    val label = when {
-        date == today -> "今天"
-        date == today.minusDays(1) -> "昨天"
-        date.year == today.year -> "${date.monthValue}月${date.dayOfMonth}日"
-        else -> date.toString()
-    }
-    TextButton(onClick = { showDatePicker = true }) {
-        Icon(Icons.Rounded.Schedule, "选择日期和时间", Modifier.size(17.dp))
-        Spacer(Modifier.width(5.dp))
-        Text(label)
-    }
-
-    if (showDatePicker) {
-        val initialUtcMillis = currentZdt.toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val selectedUtc = datePickerState.selectedDateMillis
-                        if (selectedUtc != null) {
-                            pendingDate = Instant.ofEpochMilli(selectedUtc).atZone(ZoneOffset.UTC).toLocalDate()
-                        }
-                        showDatePicker = false
-                    }
-                ) {
-                    Text("下一步")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) { Text("取消") }
-            }
-        ) {
-            DatePicker(state = datePickerState)
-        }
-    }
-
-    val chosenDate = pendingDate
-    if (chosenDate != null) {
-        val timePickerState = rememberTimePickerState(
-            initialHour = currentZdt.hour,
-            initialMinute = currentZdt.minute,
-            is24Hour = true
-        )
-        AlertDialog(
-            onDismissRequest = { pendingDate = null },
-            title = { Text("选择时间") },
-            text = { TimePicker(state = timePickerState) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val newEpoch = chosenDate
-                            .atTime(LocalTime.of(timePickerState.hour, timePickerState.minute))
-                            .atZone(zone)
-                            .toInstant()
-                            .toEpochMilli()
-                        onEpochMillisChange(newEpoch)
-                        pendingDate = null
-                    }
-                ) {
-                    Text("确定")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDate = null }) { Text("取消") }
-            }
         )
     }
 }

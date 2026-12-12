@@ -27,6 +27,7 @@ import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.store.DueExpense
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.YearMonth
 
 @Composable
@@ -135,10 +136,10 @@ internal fun MonthCalendar(
 }
 
 @Composable
-internal fun FixedExpenseRow(due: DueExpense, today: LocalDate, onClick: () -> Unit) {
+internal fun FixedExpenseRow(due: DueExpense, now: LocalDateTime, onClick: () -> Unit) {
     val ink = fixedInk()
     val plan = due.plan
-    val status = if (due.date > today) "计划" else "待确认"
+    val status = if (!due.isDue(now)) "计划" else "待确认"
     ListItem(
         modifier = Modifier.padding(horizontal = 4.dp).clickable(onClick = onClick),
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -149,12 +150,12 @@ internal fun FixedExpenseRow(due: DueExpense, today: LocalDate, onClick: () -> U
         },
         headlineContent = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(plan.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall)
+                Text(plan.title(), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall)
                 Text(status, Modifier.background(ink.copy(alpha = .10f), RoundedCornerShape(6.dp))
                     .padding(horizontal = 5.dp, vertical = 1.dp), style = MaterialTheme.typography.labelSmall, color = ink)
             }
         },
-        supportingContent = { Text("${plan.cycleLabel()} · 未计入支出", style = MaterialTheme.typography.bodySmall) },
+        supportingContent = { Text("${plan.scheduleLabel()} · 未计入支出", style = MaterialTheme.typography.bodySmall) },
         trailingContent = { Text(MoneyFormatters.formatAmount(plan.amount, plan.currency), color = ink,
             style = MaterialTheme.typography.titleSmall) }
     )

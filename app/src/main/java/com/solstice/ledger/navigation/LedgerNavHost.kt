@@ -16,7 +16,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.ui.graphics.Color
 import com.solstice.ledger.core.model.PendingExpenseDraft
-import com.solstice.ledger.feature.entry.QuickEntrySheet
+import com.solstice.ledger.feature.entry.EntryScreen
+import com.solstice.ledger.feature.entry.CaptureEntryUiState
+import com.solstice.ledger.feature.home.FixedExpenseScreen
+import com.solstice.ledger.core.store.FixedPlan
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.GridView
 import com.solstice.ledger.feature.entry.quickCategories
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -65,14 +70,13 @@ import com.solstice.ledger.core.model.AppUpdateUiState
 import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.model.TransactionType
 import com.solstice.ledger.core.store.SettingsRepository
-import com.solstice.ledger.feature.detail.CreateExpenseConfirmScreen
 import com.solstice.ledger.feature.detail.ExpenseDetailScreen
 import com.solstice.ledger.feature.entry.CaptureDraftViewModel
 import com.solstice.ledger.feature.home.HomeScreen
 import com.solstice.ledger.feature.home.FixedPanel
 import com.solstice.ledger.feature.home.FixedExpenseSheet
 import com.solstice.ledger.core.store.FixedSchedule
-import com.solstice.ledger.core.model.LedgerTimeFormatters
+import java.time.LocalDateTime
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.YearMonth
@@ -116,9 +120,10 @@ private object Routes {
     const val SETTINGS_LOGS = "settings/logs"
     const val SEARCH = "search"
     const val DETAIL = "detail/{expenseId}"
-    const val CREATE_CONFIRM = "create_confirm"
+    const val ENTRY = "entry"
+    const val FIXED = "fixed"
 
-    val TOP_LEVEL = setOf(HOME, STATS)
+    val TOP_LEVEL = setOf(HOME, FIXED, STATS)
 
     fun detail(expenseId: Long) = "detail/$expenseId"
 
@@ -142,15 +147,19 @@ internal fun LedgerAppRoot(
     val selectedMonth = YearMonth.from(selectedDate)
     val fixedSchedule by app.fixedExpenses.schedule.collectAsStateWithLifecycle(initialValue = FixedSchedule())
     var fixedPanel by remember { mutableStateOf<FixedPanel?>(null) }
-    var today by remember { mutableStateOf(LocalDate.now()) }
+    var now by remember { mutableStateOf(LocalDateTime.now().withSecond(0).withNano(0)) }
+    val today = now.toLocalDate()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                val now = LocalDate.now()
-                if (now != today && shellViewModel.selectedDate.value == today) shellViewModel.selectDate(now)
-                today = now
-                delay(30_000)
+                val current = LocalDateTime.now()
+                val previous = now.toLocalDate()
+                if (current.toLocalDate() != previous && shellViewModel.selectedDate.value == previous) {
+                    shellViewModel.selectDate(current.toLocalDate())
+                }
+                now = current.withSecond(0).withNano(0)
+                delay((60 - current.second) * 1000L - current.nano / 1_000_000L)
             }
         }
     }
@@ -161,7 +170,6 @@ internal fun LedgerAppRoot(
     val capture: CaptureDraftViewModel = viewModel(
         factory = CaptureDraftViewModel.factory(context.applicationContext, app.expenseAiAssist::extractFromScreenshots)
     )
-    var entryOpen by rememberSaveable { mutableStateOf(false) }
     var launchPicker by rememberSaveable { mutableStateOf(false) }
     val customOptions = remember(app.settingsRepository) { CustomOptionCallbacks(app.settingsRepository) }
 
@@ -199,13 +207,30 @@ internal fun LedgerAppRoot(
     }
 
     val expenses = loadedExpenses.orEmpty()
-    fun openEntry(type: TransactionType, pick: Boolean = false) {
-        capture.start(type, quickCategories(type, expenses, settings.pinnedCategories).first())
-        if (currentRoute == Routes.HOME && !pick && sharedImageUris.isEmpty() && selectedDate < today) {
-            capture.setOccurredAt(selectedDate.atTime(LocalTime.now()).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli())
+    fun openTab(route: String) {
+        if (navController.currentDestination?.route == route) return
+        navController.navigate(route) {
+            popUpTo(Routes.HOME) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
         }
+    }
+
+    fun openEntry(
+        type: TransactionType, pick: Boolean = false, fixed: Boolean = false,
+        date: LocalDate? = null, plan: FixedPlan? = null
+    ) {
+        fixedPanel = null
+        val entryDate = date ?: if (currentRoute == Routes.HOME && !pick && sharedImageUris.isEmpty()) {
+            selectedDate.takeIf { it < today }
+        } else null
+        val millis = entryDate?.atTime(LocalTime.now())?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
+        capture.start(if (plan != null) CaptureEntryUiState.edit(plan) else CaptureEntryUiState.newEntry(
+            type, quickCategories(type, expenses, settings.pinnedCategories).first(),
+            millis ?: System.currentTimeMillis(), fixed
+        ))
         launchPicker = pick
-        entryOpen = true
+        navController.navigate(Routes.ENTRY) { launchSingleTop = true }
     }
 
     LaunchedEffect(navReady, sharedImageUris, openScreenshotCapture) {
@@ -217,7 +242,7 @@ internal fun LedgerAppRoot(
     }
     LaunchedEffect(navReady, deepLinkExpenseId) {
         if (navReady && deepLinkExpenseId != null) {
-            entryOpen = false
+            fixedPanel = null
             val targetId = deepLinkExpenseId!!
             shellViewModel.setDeepLinkExpenseId(null)
             navController.navigate(Routes.detail(targetId)) { launchSingleTop = true }
@@ -301,13 +326,12 @@ internal fun LedgerAppRoot(
                 occurredAt = finalDraft.occurredAt
             )
         )
-        entryOpen = false
         if (navController.currentDestination?.route != Routes.HOME) {
             navController.popBackStack(Routes.HOME, inclusive = false)
         }
     }
 
-    // 两个主页面预留相同的底栏高度，分类筛选期间底栏保持不动。
+    // 各主页面预留相同的底栏高度，分类筛选期间底栏保持不动。
     val topLevelModifier = Modifier
         .fillMaxSize()
         .navigationBarsPadding()
@@ -399,10 +423,10 @@ internal fun LedgerAppRoot(
                     composable(Routes.HOME) {
                         HomeScreen(
                             selectedDate = selectedDate,
-                            today = today,
+                            now = now,
                             onSelectDate = shellViewModel::selectDate,
                             schedule = fixedSchedule,
-                            onOpenFixed = { fixedPanel = FixedPanel.Overview() },
+                            onOpenFixed = { fixedPanel = FixedPanel.Overview },
                             onReviewFixed = { fixedPanel = FixedPanel.Review(it) },
                             onSelectMonth = shellViewModel::selectMonth,
                             recordedEvents = shellViewModel.recordedEvents,
@@ -443,6 +467,19 @@ internal fun LedgerAppRoot(
                         )
                     }
 
+                    composable(Routes.FIXED) {
+                        FixedExpenseScreen(
+                            schedule = fixedSchedule,
+                            now = now,
+                            month = selectedMonth,
+                            onOverview = { fixedPanel = FixedPanel.Overview },
+                            onReview = { fixedPanel = FixedPanel.Review(it) },
+                            onEdit = { openEntry(TransactionType.EXPENSE, plan = it) },
+                            onAdd = { openEntry(TransactionType.EXPENSE, fixed = true) },
+                            modifier = topLevelModifier
+                        )
+                    }
+
                     composable(Routes.STATS) {
                         StatsScreen(
                             selectedMonth = minOf(selectedMonth, YearMonth.from(today)),
@@ -466,7 +503,7 @@ internal fun LedgerAppRoot(
 
                     composable(Routes.SETTINGS) {
                         SettingsHomeScreen(
-                            onOpenFixed = { fixedPanel = FixedPanel.Overview(manage = true) },
+                            onOpenFixed = { navController.popBackStack(Routes.HOME, false); openTab(Routes.FIXED) },
                             settings = settings,
                             permissionStatus = permissionStatus,
                             memoryCount = memories.size,
@@ -635,41 +672,35 @@ internal fun LedgerAppRoot(
                         )
                     }
 
-                    composable(Routes.CREATE_CONFIRM) {
-                        val state by capture.uiState.collectAsStateWithLifecycle()
-                        CreateExpenseConfirmScreen(
-                            pendingDraft = state.pendingDraft,
+                    composable(Routes.ENTRY) {
+                        fun returnToPlans(message: String) {
+                            popBackFrom(Routes.ENTRY)
+                            openTab(Routes.FIXED)
+                            showNotice(message)
+                        }
+                        EntryScreen(
+                            viewModel = capture,
+                            expenses = expenses,
+                            pinned = settings.pinnedCategories,
+                            onUpdatePins = { pins -> app.settingsRepository.update { it.copy(pinnedCategories = pins) } },
                             customPaymentMethods = settings.customPaymentMethods,
                             onAddCustomPaymentMethod = customOptions::addPaymentMethod,
                             onRemoveCustomPaymentMethod = customOptions::removePaymentMethod,
-                            onDraftChange = capture::updatePendingDraft,
-                            onBack = { popBackFrom(Routes.CREATE_CONFIRM) },
-                            onCommitDraft = ::saveDraft
+                            autoLaunchPicker = launchPicker,
+                            sharedImageUris = sharedImageUris,
+                            onClearSharedImages = shellViewModel::clearSharedImageUris,
+                            onBack = { popBackFrom(Routes.ENTRY) },
+                            onSave = ::saveDraft,
+                            onSavePlan = { plan ->
+                                app.fixedExpenses.save(plan)
+                                returnToPlans(if (plan.id == 0L) "已添加固定支出，到期后请确认入账" else "已更新固定支出")
+                            },
+                            onRemovePlan = { plan ->
+                                app.fixedExpenses.remove(plan)
+                                returnToPlans("已删除计划，已入账的账单不变")
+                            }
                         )
                     }
-                }
-
-                if (entryOpen && isTopLevelRoute) {
-                    QuickEntrySheet(
-                        viewModel = capture,
-                        expenses = expenses,
-                        pinned = settings.pinnedCategories,
-                        onUpdatePins = { pins -> app.settingsRepository.update { it.copy(pinnedCategories = pins) } },
-                        autoLaunchPicker = launchPicker,
-                        sharedImageUris = sharedImageUris,
-                        onClearSharedImages = shellViewModel::clearSharedImageUris,
-                        onDismiss = {
-                            entryOpen = false
-                            capture.start(TransactionType.EXPENSE)
-                        },
-                        onDetails = { navController.navigate(Routes.CREATE_CONFIRM) { launchSingleTop = true } },
-                        onFixed = { draft ->
-                            val date = if (currentRoute == Routes.HOME && selectedDate > today) selectedDate
-                                else LedgerTimeFormatters.toLocalDate(draft.occurredAt)
-                            fixedPanel = FixedPanel.Edit(date, draft = draft)
-                        },
-                        onSave = ::saveDraft
-                    )
                 }
 
                 AnimatedVisibility(
@@ -696,11 +727,18 @@ internal fun LedgerAppRoot(
                             icon = { Icon(Icons.AutoMirrored.Rounded.ReceiptLong, contentDescription = null) },
                             label = { Text("明细") }
                         )
+                        NavigationBarItem(
+                            colors = tabColors,
+                            selected = currentRoute == Routes.FIXED,
+                            onClick = { openTab(Routes.FIXED) },
+                            icon = { Icon(Icons.Rounded.Repeat, contentDescription = null) },
+                            label = { Text("固定") }
+                        )
                         Button(
                             onClick = { openEntry(TransactionType.EXPENSE) },
                             modifier = Modifier.height(48.dp),
                             elevation = ButtonDefaults.buttonElevation(defaultElevation = 3.dp),
-                            contentPadding = PaddingValues(horizontal = 22.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp)
                         ) {
                             Icon(Icons.Rounded.Add, null, Modifier.size(20.dp))
                             Spacer(Modifier.width(6.dp))
@@ -708,14 +746,16 @@ internal fun LedgerAppRoot(
                         }
                         NavigationBarItem(
                             colors = tabColors,
+                            selected = false,
+                            enabled = false,
+                            onClick = {},
+                            icon = { Icon(Icons.Rounded.GridView, contentDescription = null) },
+                            label = { Text("更多") }
+                        )
+                        NavigationBarItem(
+                            colors = tabColors,
                             selected = currentRoute == Routes.STATS,
-                            onClick = {
-                                if (currentRoute != Routes.STATS) navController.navigate(Routes.STATS) {
-                                    popUpTo(Routes.HOME) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
+                            onClick = { openTab(Routes.STATS) },
                             icon = { Icon(Icons.Rounded.Insights, contentDescription = null) },
                             label = { Text("统计") }
                         )
@@ -726,11 +766,13 @@ internal fun LedgerAppRoot(
 
             fixedPanel?.let { panel ->
                 FixedExpenseSheet(
-                    panel, app.fixedExpenses, fixedSchedule, expenses, selectedDate, today,
+                    panel, app.fixedExpenses, fixedSchedule, expenses, selectedDate, now,
+                    onAdd = { openEntry(TransactionType.EXPENSE, fixed = true, date = selectedDate) },
+                    onEdit = { openEntry(TransactionType.EXPENSE, plan = it) },
+                    onManage = { fixedPanel = null; openTab(Routes.FIXED) },
                     onPanel = { fixedPanel = it },
                     onDay = { date ->
                         fixedPanel = null
-                        entryOpen = false
                         shellViewModel.selectDate(date)
                         if (currentRoute != Routes.HOME) navController.popBackStack(Routes.HOME, false)
                     }

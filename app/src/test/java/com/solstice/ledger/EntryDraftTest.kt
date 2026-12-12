@@ -1,0 +1,61 @@
+package com.solstice.ledger
+
+import com.solstice.ledger.core.model.TransactionType
+import com.solstice.ledger.core.store.DueExpense
+import com.solstice.ledger.core.store.RepeatPeriod
+import com.solstice.ledger.feature.entry.CaptureEntryUiState
+import com.solstice.ledger.feature.entry.QuickCategory
+import java.time.LocalDateTime
+import java.time.ZoneId
+import org.junit.Assert.*
+import org.junit.Test
+
+class EntryDraftTest {
+    private val start = LocalDateTime.of(2026, 1, 31, 17, 45)
+    private val day = start.toLocalDate()
+    private val initial = CaptureEntryUiState.newEntry(
+        TransactionType.EXPENSE, QuickCategory("居家", "房租"),
+        start.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), fixed = true
+    )
+    private val entry = initial.copy(
+        draft = initial.draft.copy(currency = "USD", merchant = "公寓", note = "月末结算"),
+        expression = "1234.56"
+    )
+
+    @Test fun fixedPlanRetainsAllFieldsAndUsesLocalWallTimeAcrossShortMonths() {
+        val plan = entry.toPlan(day)
+        assertEquals(123456L, plan.amount)
+        assertEquals("USD", plan.currency)
+        assertEquals("公寓", plan.name)
+        assertEquals("月末结算", plan.note)
+        assertEquals("居家", plan.category)
+        assertEquals("房租", plan.secondary)
+        assertEquals(RepeatPeriod.MONTHLY, plan.period)
+        assertEquals(start.toLocalTime(), plan.time())
+        val due = DueExpense(plan, day.plusMonths(1))
+        assertFalse(due.isDue(start.plusMonths(1).minusSeconds(1)))
+        assertTrue(due.isDue(start.plusMonths(1)))
+        assertEquals(plan, CaptureEntryUiState.edit(plan).toPlan(day))
+    }
+
+    @Test fun switchingToIncomeKeepsDetailsButClearsScheduleAndUsesIncomeCategories() {
+        val income = entry.switchType(TransactionType.INCOME, QuickCategory("工资", "奖金"))
+        assertEquals(entry.amount, income.amount)
+        assertEquals(entry.draft.merchant, income.draft.merchant)
+        assertEquals(entry.draft.note, income.draft.note)
+        assertEquals("奖金", income.draft.categorySecondary)
+        assertNull(income.period)
+        assertTrue(runCatching { income.toPlan(day) }.isFailure)
+        assertNull(income.switchType(TransactionType.EXPENSE, QuickCategory("交通")).period)
+    }
+
+    @Test fun invalidAmountsCannotCreatePlansAndBlankMerchantUsesCategoryForTitle() {
+        for (expression in listOf("", "0.00", "5-", "1-3", "99999999999999999")) {
+            assertNull(initial.copy(expression = expression).amount)
+        }
+        val plan = initial.copy(expression = "23").toPlan(day)
+        assertEquals("房租", plan.title())
+        assertEquals("", plan.name)
+        assertTrue(DueExpense(plan.copy(startMinute = null), day).isDue(day.atStartOfDay()))
+    }
+}

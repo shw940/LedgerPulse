@@ -100,7 +100,6 @@ import com.solstice.ledger.core.model.ExpenseItem
 import com.solstice.ledger.core.model.LedgerTimeFormatters
 import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.model.PaymentOptionDefaults
-import com.solstice.ledger.core.model.PendingExpenseDraft
 import com.solstice.ledger.core.model.TransactionType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -161,34 +160,7 @@ internal data class DetailDraft(
             note = expense.note,
             occurredAt = expense.occurredAt
         )
-
-        fun fromPending(draft: PendingExpenseDraft): DetailDraft = DetailDraft(
-            type = draft.transactionType,
-            amountMinor = draft.amountMinor,
-            currency = draft.currency,
-            merchant = draft.merchant,
-            categoryPrimary = draft.categoryPrimary,
-            categorySecondary = draft.categorySecondary,
-            itemSummary = draft.itemSummary,
-            legacyItems = emptyList(),
-            paymentMethod = draft.fundingAccount,
-            note = draft.note,
-            occurredAt = draft.occurredAt
-        )
     }
-
-    fun applyToPending(base: PendingExpenseDraft): PendingExpenseDraft = base.copy(
-        transactionType = type,
-        amountMinor = amountMinor,
-        currency = currency,
-        merchant = merchant,
-        categoryPrimary = categoryPrimary,
-        categorySecondary = categorySecondary,
-        itemSummary = itemSummary,
-        fundingAccount = paymentMethod,
-        note = note,
-        occurredAt = occurredAt
-    )
 }
 
 private val receiptDateFormatter: DateTimeFormatter =

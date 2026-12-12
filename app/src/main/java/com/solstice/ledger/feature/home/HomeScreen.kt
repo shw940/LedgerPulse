@@ -127,6 +127,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -198,7 +199,7 @@ private const val DELETE_THRESHOLD_FRACTION = 0.35f
 @Composable
 fun HomeScreen(
     selectedDate: LocalDate,
-    today: LocalDate,
+    now: LocalDateTime,
     onSelectDate: (LocalDate) -> Unit,
     schedule: FixedSchedule,
     onOpenFixed: () -> Unit,
@@ -227,6 +228,7 @@ fun HomeScreen(
     val selectedMonth = YearMonth.from(selectedDate)
     val latestMonth by rememberUpdatedState(selectedMonth)
     val latestOnSelectMonth by rememberUpdatedState(onSelectMonth)
+    val today = now.toLocalDate()
     val currentMonth = YearMonth.from(today)
 
     var showInbox by rememberSaveable { mutableStateOf(false) }
@@ -515,7 +517,7 @@ fun HomeScreen(
                 )
             }
             items(dayPlans, key = { "fixed_${it.plan.id}_${it.date}" }) { due ->
-                FixedExpenseRow(due, today) { onReviewFixed(due) }
+                FixedExpenseRow(due, now) { onReviewFixed(due) }
             }
             if (!isLoading && dayExpenses.isEmpty() && dayPlans.isEmpty()) {
                 item(key = "empty") {
