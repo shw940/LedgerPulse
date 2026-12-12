@@ -72,7 +72,7 @@ import com.solstice.ledger.core.model.MemoryType
 import com.solstice.ledger.feature.detail.ExpenseDetailScreen
 import com.solstice.ledger.feature.entry.CaptureDraftViewModel
 import com.solstice.ledger.feature.home.HomeScreen
-import com.solstice.ledger.feature.home.FixedPanel
+import com.solstice.ledger.core.store.DueExpense
 import com.solstice.ledger.feature.home.FixedExpenseSheet
 import com.solstice.ledger.core.store.FixedSchedule
 import java.time.LocalDateTime
@@ -100,6 +100,7 @@ import com.solstice.ledger.feature.update.AppUpdateInstaller
 import com.solstice.ledger.feature.update.AppUpdateManager
 import com.solstice.ledger.feature.update.AppUpdateSheet
 import com.solstice.ledger.service.PermissionStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -145,7 +146,8 @@ internal fun LedgerAppRoot(
     val selectedDate by shellViewModel.selectedDate.collectAsStateWithLifecycle()
     val selectedMonth = YearMonth.from(selectedDate)
     val fixedSchedule by app.fixedExpenses.schedule.collectAsStateWithLifecycle(initialValue = FixedSchedule())
-    var fixedPanel by remember { mutableStateOf<FixedPanel?>(null) }
+    var fixedMonth by rememberSaveable(selectedMonth) { mutableStateOf(selectedMonth) }
+    var review by remember { mutableStateOf<DueExpense?>(null) }
     var now by remember { mutableStateOf(LocalDateTime.now().withSecond(0).withNano(0)) }
     val today = now.toLocalDate()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -218,7 +220,7 @@ internal fun LedgerAppRoot(
         type: TransactionType, pick: Boolean = false, fixed: Boolean = false,
         date: LocalDate? = null, plan: FixedPlan? = null
     ) {
-        fixedPanel = null
+        review = null
         val entryDate = date ?: if (currentRoute == Routes.HOME && !pick && sharedImageUris.isEmpty()) {
             selectedDate.takeIf { it < today }
         } else null
@@ -239,7 +241,7 @@ internal fun LedgerAppRoot(
     }
     LaunchedEffect(navReady, deepLinkExpenseId) {
         if (navReady && deepLinkExpenseId != null) {
-            fixedPanel = null
+            review = null
             val targetId = deepLinkExpenseId!!
             shellViewModel.setDeepLinkExpenseId(null)
             navController.navigate(Routes.detail(targetId)) { launchSingleTop = true }
@@ -396,8 +398,7 @@ internal fun LedgerAppRoot(
                             now = now,
                             onSelectDate = shellViewModel::selectDate,
                             schedule = fixedSchedule,
-                            onOpenFixed = { fixedPanel = FixedPanel.Overview },
-                            onReviewFixed = { fixedPanel = FixedPanel.Review(it) },
+                            onReviewFixed = { review = it },
                             onSelectMonth = shellViewModel::selectMonth,
                             recordedEvents = shellViewModel.recordedEvents,
                             expenses = expenses,
@@ -441,11 +442,28 @@ internal fun LedgerAppRoot(
                         FixedExpenseScreen(
                             schedule = fixedSchedule,
                             now = now,
-                            month = selectedMonth,
-                            onOverview = { fixedPanel = FixedPanel.Overview },
-                            onReview = { fixedPanel = FixedPanel.Review(it) },
+                            month = fixedMonth,
+                            expenses = expenses,
+                            onMonthChange = { fixedMonth = it },
+                            onExpenseClick = { id -> navController.navigate(Routes.detail(id)) },
+                            onRestore = { decision ->
+                                scope.launch {
+                                    try {
+                                        app.fixedExpenses.restore(decision)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        showNotice("恢复失败，请重试")
+                                    }
+                                }
+                            },
+                            onReview = { review = it },
                             onEdit = { openEntry(TransactionType.EXPENSE, plan = it) },
-                            onAdd = { openEntry(TransactionType.EXPENSE, fixed = true) },
+                            onAdd = {
+                                val start = if (fixedSchedule.plans.isEmpty() || fixedMonth == YearMonth.from(today)) today
+                                    else fixedMonth.atDay(minOf(selectedDate.dayOfMonth, fixedMonth.lengthOfMonth()))
+                                openEntry(TransactionType.EXPENSE, fixed = true, date = start)
+                            },
                             modifier = topLevelModifier
                         )
                     }
@@ -473,7 +491,6 @@ internal fun LedgerAppRoot(
 
                     composable(Routes.SETTINGS) {
                         SettingsHomeScreen(
-                            onOpenFixed = { navController.popBackStack(Routes.HOME, false); openTab(Routes.FIXED) },
                             settings = settings,
                             permissionStatus = permissionStatus,
                             memoryCount = visibleMemories.size,
@@ -647,6 +664,7 @@ internal fun LedgerAppRoot(
                             onSave = ::saveDraft,
                             onSavePlan = { plan ->
                                 app.fixedExpenses.save(plan)
+                                if (plan.id == 0L) fixedMonth = YearMonth.from(plan.start())
                                 returnToPlans(if (plan.id == 0L) "已添加固定支出" else "已更新固定支出")
                             },
                             onRemovePlan = { plan ->
@@ -718,15 +736,13 @@ internal fun LedgerAppRoot(
                 }
             }
 
-            fixedPanel?.let { panel ->
+            review?.let { due ->
                 FixedExpenseSheet(
-                    panel, app.fixedExpenses, fixedSchedule, expenses, selectedDate, now,
-                    onAdd = { openEntry(TransactionType.EXPENSE, fixed = true, date = selectedDate) },
+                    due, app.fixedExpenses, fixedSchedule, expenses, now,
                     onEdit = { openEntry(TransactionType.EXPENSE, plan = it) },
-                    onManage = { fixedPanel = null; openTab(Routes.FIXED) },
-                    onPanel = { fixedPanel = it },
+                    onDismiss = { review = null },
                     onDay = { date ->
-                        fixedPanel = null
+                        review = null
                         shellViewModel.selectDate(date)
                         if (currentRoute != Routes.HOME) navController.popBackStack(Routes.HOME, false)
                     }

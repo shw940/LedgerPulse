@@ -7,10 +7,15 @@ import com.solstice.ledger.core.design.AiModelConfigForm
 import com.solstice.ledger.core.design.theme.LedgerExpressiveTheme
 import com.solstice.ledger.core.model.AiEndpointConfig
 import com.solstice.ledger.core.model.AiSettings
+import com.solstice.ledger.core.model.AppUpdateUiState
+import com.solstice.ledger.core.store.FixedDecision
 import com.solstice.ledger.core.store.FixedPlan
 import com.solstice.ledger.core.store.FixedSchedule
 import com.solstice.ledger.core.store.RepeatPeriod
 import com.solstice.ledger.feature.home.FixedExpenseScreen
+import com.solstice.ledger.feature.home.MonthCalendar
+import com.solstice.ledger.feature.settings.SettingsHomeScreen
+import com.solstice.ledger.service.PermissionStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -28,10 +33,13 @@ class EntryInteractionTest {
         compose.setContent {
             LedgerExpressiveTheme {
                 FixedExpenseScreen(schedule.value, now, YearMonth.from(now),
-                    onOverview = {}, onReview = {}, onEdit = {}, onAdd = { opened++ })
+                    expenses = emptyList(), onMonthChange = {}, onReview = {}, onEdit = {},
+                    onAdd = { opened++ }, onExpenseClick = {}, onRestore = {})
             }
         }
 
+        compose.onNodeWithText("月安排", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("月度安排").assertDoesNotExist()
         compose.onNodeWithText("添加").assertDoesNotExist()
         compose.onNodeWithText("添加固定支出").performClick()
         compose.runOnIdle {
@@ -42,6 +50,73 @@ class EntryInteractionTest {
         compose.onNodeWithText("添加固定支出").assertDoesNotExist()
         compose.onNodeWithText("添加").performClick()
         compose.runOnIdle { assertEquals(2, opened) }
+    }
+
+    @Test fun calendarLegendDoesNotOpenAPanelAndDatesRemainSelectable() {
+        val today = LocalDateTime.of(2026, 12, 13, 9, 0).toLocalDate()
+        val due = today.minusDays(1)
+        val selected = mutableStateOf(today)
+        compose.setContent {
+            LedgerExpressiveTheme {
+                MonthCalendar(selected.value, today, emptySet(), setOf(due)) { selected.value = it }
+            }
+        }
+        compose.onNodeWithText("固定支出").assertHasNoClickAction()
+        compose.onNodeWithText("有账单").assertHasNoClickAction()
+        compose.onNodeWithContentDescription("12月12日，固定支出").performClick().assertIsSelected()
+        compose.onNodeWithText("今天").performClick()
+        compose.runOnIdle { assertEquals(today, selected.value) }
+    }
+
+    @Test fun fixedMonthAndPlanManagementAreSeparate() {
+        val now = LocalDateTime.of(2026, 12, 13, 9, 0)
+        val month = mutableStateOf(YearMonth.from(now))
+        val start = now.toLocalDate().minusDays(1).toEpochDay()
+        val plan = FixedPlan(1, "房租", 200000, "CNY", "居家", "房租", start, RepeatPeriod.MONTHLY)
+        val skipped = FixedDecision(1, start, null)
+        val schedule = mutableStateOf(FixedSchedule(listOf(plan), listOf(skipped)))
+        var reviewed: Long? = null
+        var edited: FixedPlan? = null
+        compose.setContent {
+            LedgerExpressiveTheme {
+                FixedExpenseScreen(schedule.value, now, month.value, emptyList(), onMonthChange = { month.value = it },
+                    onReview = { reviewed = it.date.toEpochDay() }, onEdit = { edited = it },
+                    onAdd = {}, onExpenseClick = {}, onRestore = {
+                        assertEquals(skipped, it)
+                        schedule.value = FixedSchedule(listOf(plan))
+                    })
+            }
+        }
+        compose.onNodeWithText("已跳过").assertIsDisplayed()
+        compose.onNodeWithText("恢复").performClick()
+        compose.onNodeWithText("待确认").assertIsDisplayed()
+        compose.onNodeWithText("核对").performClick()
+        compose.runOnIdle { assertEquals(start, reviewed) }
+        compose.onNodeWithContentDescription("下一月").performClick()
+        compose.onNodeWithText("2027年1月").assertIsDisplayed()
+        compose.onNodeWithText("未到期").assertIsDisplayed()
+        compose.onNodeWithText("全部计划").performClick()
+        compose.onNodeWithText("编辑").performClick()
+        compose.runOnIdle { assertEquals(plan, edited) }
+        compose.onNodeWithText("月度安排").performClick()
+        compose.onNodeWithText("2027年1月").assertIsDisplayed()
+    }
+
+    @Test fun settingsKeepsCaptureOptionsWithoutASecondFixedExpenseEntry() {
+        var opened = false
+        compose.setContent {
+            LedgerExpressiveTheme {
+                SettingsHomeScreen(
+                    settings = AiSettings(), permissionStatus = PermissionStatus(notificationListenerGranted = true),
+                    memoryCount = 0, updateState = AppUpdateUiState.Idle, badgeRelease = null,
+                    onOpenPermissionSheet = {}, onOpenAutoCapture = { opened = true }, onOpenMonitoredApps = {},
+                    onOpenAiModel = {}, onOpenMemory = {}, onOpenAppearance = {}, onOpenAbout = {}, onBack = {}
+                )
+            }
+        }
+        compose.onNodeWithText("固定支出").assertDoesNotExist()
+        compose.onNodeWithText("自动记账").performClick()
+        compose.runOnIdle { assertTrue(opened) }
     }
 
     @Test fun connectionFeedbackStaysInTheFormAndOnlyTheTestedModelCanBeSaved() {

@@ -184,7 +184,6 @@ fun HomeScreen(
     now: LocalDateTime,
     onSelectDate: (LocalDate) -> Unit,
     schedule: FixedSchedule,
-    onOpenFixed: () -> Unit,
     onReviewFixed: (DueExpense) -> Unit,
     onSelectMonth: (YearMonth) -> Unit,
     recordedEvents: Flow<RecordedExpenseEvent>,
@@ -456,7 +455,7 @@ fun HomeScreen(
                     MonthSummaryHeader(summary, selectedMonth == currentMonth, monthlyBudgetMinor, isLoading) {
                         showBudgetDialog = true
                     }
-                    MonthCalendar(selectedDate, today, byDay.keys, fixedDates, onSelectDate, onOpenFixed)
+                    MonthCalendar(selectedDate, today, byDay.keys, fixedDates, onSelectDate)
                 }
             }
 
