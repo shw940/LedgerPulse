@@ -18,8 +18,6 @@ import com.solstice.ledger.core.store.RoomLedgerStore
 import com.solstice.ledger.core.store.SettingsRepository
 import com.solstice.ledger.feature.autocapture.NotificationDecisionEngine
 import com.solstice.ledger.feature.autocapture.TransactionPipeline
-import com.solstice.ledger.feature.importing.BatchAiExtractor
-import com.solstice.ledger.feature.importing.BatchImportEngine
 import com.solstice.ledger.feature.update.AppUpdateManager
 import com.solstice.ledger.service.KeepAliveService
 import com.solstice.ledger.service.NotificationPermissionHelper
@@ -48,8 +46,6 @@ class LedgerApp : Application() {
         private set
     lateinit var expenseManager: ExpenseManager
         private set
-    lateinit var batchImportEngine: BatchImportEngine
-        private set
     lateinit var updateManager: AppUpdateManager
         private set
     lateinit var installedAppSource: InstalledAppSource
@@ -65,11 +61,6 @@ class LedgerApp : Application() {
         val aiClient = OpenAiCompatibleClient(settingsProvider = { settingsRepository.current })
         aiTransport = aiClient
         expenseAiAssist = ExpenseAiAssistImpl(
-            transport = aiClient,
-            settingsProvider = { settingsRepository.current },
-            memoriesProvider = { store.getAllMemories() }
-        )
-        val batchExtractor = BatchAiExtractor(
             transport = aiClient,
             settingsProvider = { settingsRepository.current },
             memoriesProvider = { store.getAllMemories() }
@@ -102,11 +93,6 @@ class LedgerApp : Application() {
         expenseManager = ExpenseManager(
             store = store,
             reminderScheduler = reminderScheduler
-        )
-
-        batchImportEngine = BatchImportEngine(
-            store = store,
-            extractor = batchExtractor
         )
 
         updateManager = AppUpdateManager(

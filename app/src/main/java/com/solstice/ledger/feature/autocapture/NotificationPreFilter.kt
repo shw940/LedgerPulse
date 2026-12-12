@@ -1,6 +1,7 @@
 package com.solstice.ledger.feature.autocapture
 
 import com.solstice.ledger.core.model.AiSettings
+import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.model.RawNotificationInput
 
 data class PreFilterResult(
@@ -9,7 +10,7 @@ data class PreFilterResult(
 )
 
 /**
- * AI 调用前预过滤（默认全应用关键词模式，无需用户配置白名单）：
+ * AI 调用前预过滤：
  * 自动忽略验证码、聊天噪音和无金额推送，兼容符号前缀（¥18.90）、币种前缀（RMB 18.90 / 人民币18.90 / USD 9.99）与单位后缀（18.90元）。
  */
 object NotificationPreFilter {
@@ -25,10 +26,7 @@ object NotificationPreFilter {
         "免密", "自动续费", "代扣", "储蓄卡", "信用卡", "尾号", "微信支付",
         "支付宝", "快捷支付", "快捷消费", "网上支付", "财付通", "美团支付",
         "云闪付", "银联", "转账支出",
-        // 收入 / 入账 / 退款 / 冲正 / 还款 / 内部划转关键词（交由 DeepSeek Agent 语义决策）
-        "收款", "收钱", "入账", "到账", "转入", "工资", "薪酬", "薪资",
-        "退款", "退回", "原路退回", "退款成功", "撤销", "冲正", "退货",
-        "红包", "收益", "分红", "报销", "收入", "转给你",
+        "红包", "退货",
         "还款", "提现", "充值", "转出", "跨行转账"
     )
 
@@ -39,12 +37,28 @@ object NotificationPreFilter {
         "撤回了一条消息", "拍了拍", "群聊", "红包封面", "领券", "立减券待领取"
     )
 
+    private val incoming = Regex("收款成功|成功收款|收款通知|收款[：:￥0-9]|收到.{0,10}(转账|红包|付款)|已收钱|收钱到账|工资|薪酬|薪资|入账|到账|转入|收益|分红|报销|收入|转给你|理赔|返现")
+    private val refundSignal = Regex("退款|原路退|退回|退还|冲正|撤销|退货款|退单")
+
+    private val incompleteRefund = Regex("申请|审核|退款中|失败|待退款|预计|处理中|退款进度|理赔|返现")
+    fun isRefund(text: String) = refundSignal.containsMatchIn(text) && !incompleteRefund.containsMatchIn(text)
+    fun isExcluded(text: String) = (refundSignal.containsMatchIn(text) && !isRefund(text)) || isIncome(text)
+
+    private fun isIncome(text: String) = !isRefund(text) && incoming.containsMatchIn(text)
+
+    fun containsAmount(text: String, amount: Long): Boolean = amountPattern.findAll(text).any { match ->
+        val number = match.value.filter { it.isDigit() || it == '.' }
+        MoneyFormatters.parseMajorToMinor(number) == amount
+    }
+
     fun evaluate(input: RawNotificationInput, settings: AiSettings): PreFilterResult {
         if (!settings.listenerEnabled) {
             return PreFilterResult(false, "自动监听已关闭")
         }
 
         val fullText = "${input.title} ${input.body}"
+
+        if (isExcluded(fullText)) return PreFilterResult(false, "收入或尚未完成的退款")
 
         if (noiseKeywords.any { fullText.contains(it) }) {
             return PreFilterResult(false, "命中验证码/聊天/营销噪音过滤")
@@ -54,7 +68,7 @@ object NotificationPreFilter {
             return PreFilterResult(false, "未包含有效金额格式")
         }
 
-        if (transactionKeywords.none { fullText.contains(it, ignoreCase = true) }) {
+        if (!isRefund(fullText) && transactionKeywords.none { fullText.contains(it, ignoreCase = true) }) {
             return PreFilterResult(false, "未命中交易/收支关键词")
         }
 

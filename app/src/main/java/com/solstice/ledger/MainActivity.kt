@@ -13,7 +13,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.solstice.ledger.core.design.theme.LedgerExpressiveTheme
-import com.solstice.ledger.feature.importing.BatchSourcePreprocessor
 import com.solstice.ledger.navigation.AppShellViewModel
 import com.solstice.ledger.navigation.LedgerAppRoot
 import com.solstice.ledger.service.NotificationPermissionHelper
@@ -104,35 +103,9 @@ class MainActivity : ComponentActivity() {
             if (!uris.isNullOrEmpty()) {
                 shellViewModel.setSharedImageUris(uris.take(5))
             }
-        } else if (action == Intent.ACTION_SEND) {
-            val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra(Intent.EXTRA_STREAM)
-            }
-            if (uri != null && BatchSourcePreprocessor.isSupportedFileIntent(intent.type, uri)) {
-                shellViewModel.setSharedImportFileUris(listOf(uri))
-            }
-        } else if (action == Intent.ACTION_SEND_MULTIPLE) {
-            val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
-            }
-            val valid = uris.orEmpty().filter { BatchSourcePreprocessor.isSupportedFileIntent(intent.type, it) }
-            if (valid.isNotEmpty()) {
-                shellViewModel.setSharedImportFileUris(valid)
-            }
-        } else if (action == Intent.ACTION_VIEW) {
-            val uri = intent.data
-            if (uri != null && BatchSourcePreprocessor.isSupportedFileIntent(intent.type, uri)) {
-                shellViewModel.setSharedImportFileUris(listOf(uri))
-            }
         }
         when (action) {
-            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE, Intent.ACTION_VIEW -> {
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> {
                 intent.action = null
                 intent.data = null
                 intent.removeExtra(Intent.EXTRA_STREAM)

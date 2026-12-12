@@ -23,7 +23,6 @@ interface LedgerStore {
     suspend fun insertExpense(expense: Expense): Long
     suspend fun updateExpense(expense: Expense)
     suspend fun deleteExpense(id: Long)
-    suspend fun insertBatch(records: List<Pair<Expense, TransactionEvidence>>): List<Long>
     suspend fun getExpenseById(id: Long): Expense?
     suspend fun getExpensesByIds(ids: List<Long>): List<Expense>
     suspend fun getAllExpenses(): List<Expense>

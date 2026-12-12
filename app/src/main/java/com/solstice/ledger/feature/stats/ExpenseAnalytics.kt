@@ -36,6 +36,7 @@ data class PrimaryCategoryStat(
     val secondaries: List<SecondaryCategoryStat>,
     val expenses: List<Expense>,
     val previousAmountMinor: Long = 0L,
+    val comparableAmountMinor: Long = amountMinor,
     /** 与上期同分类相比的变化百分比（上期为 0 时为 null） */
     val deltaPercent: Float? = null
 )
@@ -87,6 +88,11 @@ data class PeriodStatsSummary(
     val currency: String,
     val availableCurrencies: List<String>,
     val totalMinor: Long,
+    val comparableTotalMinor: Long,
+    val comparisonLabel: String,
+    val comparisonDates: String,
+    val previousTrend: List<TrendBucket>,
+    val previousOnlyCategories: Map<String, Long>,
     val previousTotalMinor: Long,
     val deltaMinor: Long,
     /** 环比变化百分比（上期为 0 时为 null） */
@@ -153,13 +159,39 @@ object ExpenseAnalytics {
         preferredCurrency: String = "CNY",
         transactionType: TransactionType = TransactionType.EXPENSE,
         today: LocalDate = LocalDate.now(),
-        zone: ZoneId = ZoneId.systemDefault()
+        zone: ZoneId = ZoneId.systemDefault(),
+        compareLastYear: Boolean = false
     ): PeriodStatsSummary {
         val window = buildWindow(periodType, offset, today, zone)
-        val typed = allExpenses.filter { it.transactionType == transactionType }
+        val isCurrentPeriod = today >= window.startDate && today < window.endDateExclusive
+        val end = if (isCurrentPeriod) today else window.endDateExclusive.minusDays(1)
+        val previousStart = when (periodType) {
+            StatsPeriodType.WEEK -> window.startDate.minusWeeks(1)
+            StatsPeriodType.MONTH -> if (compareLastYear) window.startDate.minusYears(1) else window.startDate.minusMonths(1)
+            StatsPeriodType.YEAR -> window.startDate.minusYears(1)
+        }
+        val previousEnd = when (periodType) {
+            StatsPeriodType.WEEK -> end.minusWeeks(1)
+            StatsPeriodType.MONTH -> if (isCurrentPeriod) {
+                previousStart.withDayOfMonth(minOf(today.dayOfMonth, previousStart.lengthOfMonth()))
+            } else YearMonth.from(previousStart).atEndOfMonth()
+            StatsPeriodType.YEAR -> end.minusYears(1)
+        }
+        val label = when (periodType) {
+            StatsPeriodType.WEEK -> "上周同期"
+            StatsPeriodType.MONTH -> if (compareLastYear) "去年同期" else "上月同期"
+            StatsPeriodType.YEAR -> "去年同期"
+        }
+        fun LocalDate.millis() = atStartOfDay(zone).toInstant().toEpochMilli()
+        fun range(start: LocalDate, last: LocalDate): String {
+            val fmt = if (start.year == last.year) shortDateFmt else fullDateFmt
+            return start.format(fullDateFmt) + "–" + last.format(fmt)
+        }
+        val previousInterval = previousStart.millis() until previousEnd.plusDays(1).millis()
+        val typed = allExpenses.filter { !it.isRefunded && it.transactionType == transactionType }
 
         val currentAllCurrencies = typed.filter { it.occurredAt in window.startMillis until window.endMillis }
-        val previousAllCurrencies = typed.filter { it.occurredAt in window.prevStartMillis until window.prevEndMillis }
+        val previousAllCurrencies = typed.filter { it.occurredAt in previousInterval }
 
         val availableCurrencies = currentAllCurrencies
             .map { it.currency }
@@ -179,14 +211,16 @@ object ExpenseAnalytics {
 
         val totalMinor = current.sumOf { it.amountMinor }
         val prevTotalMinor = previous.sumOf { it.amountMinor }
-        val deltaMinor = totalMinor - prevTotalMinor
+        val comparisonEnd = end.plusDays(1).millis()
+        val comparable = current.filter { it.occurredAt < comparisonEnd }
+        val comparableTotal = comparable.sumOf { it.amountMinor }
+        val deltaMinor = comparableTotal - prevTotalMinor
         val deltaPercent = if (prevTotalMinor > 0L) {
             (deltaMinor.toFloat() / prevTotalMinor.toFloat()) * 100f
         } else null
 
         val elapsedDays = window.elapsedDays.coerceAtLeast(1L)
         val dailyAvgMinor = if (totalMinor > 0L) totalMinor / elapsedDays else 0L
-        val isCurrentPeriod = !today.isBefore(window.startDate) && today.isBefore(window.endDateExclusive)
         val trendAverageMinor = when (periodType) {
             StatsPeriodType.WEEK, StatsPeriodType.MONTH -> dailyAvgMinor
             StatsPeriodType.YEAR -> {
@@ -206,8 +240,9 @@ object ExpenseAnalytics {
                 val sum = list.sumOf { it.amountMinor }
                 val pct = if (totalMinor > 0L) sum.toFloat() / totalMinor.toFloat() else 0f
                 val prevSum = prevByCategory[primary] ?: 0L
+                val comparableSum = list.filter { it.occurredAt < comparisonEnd }.sumOf { it.amountMinor }
                 val catDeltaPct = if (prevSum > 0L) {
-                    ((sum - prevSum).toFloat() / prevSum.toFloat()) * 100f
+                    ((comparableSum - prevSum).toFloat() / prevSum.toFloat()) * 100f
                 } else null
                 val secondaries = list
                     .groupBy { it.categorySecondary.ifBlank { "未分类" } }
@@ -230,6 +265,7 @@ object ExpenseAnalytics {
                     secondaries = secondaries,
                     expenses = list,
                     previousAmountMinor = prevSum,
+                    comparableAmountMinor = comparableSum,
                     deltaPercent = catDeltaPct
                 )
             }
@@ -305,6 +341,14 @@ object ExpenseAnalytics {
             availableCurrencies = availableCurrencies,
             totalMinor = totalMinor,
             previousTotalMinor = prevTotalMinor,
+            comparableTotalMinor = comparableTotal,
+            comparisonLabel = label,
+            comparisonDates = range(window.startDate, end) + "  对比  " + range(previousStart, previousEnd),
+            previousOnlyCategories = prevByCategory - categories.map { it.primary }.toSet(),
+            previousTrend = if (previous.isEmpty()) emptyList() else
+                buildTrendBuckets(periodType, previousStart, previousEnd.plusDays(1), previous, zone)
+                    .take(if (periodType == StatsPeriodType.YEAR) previousEnd.monthValue
+                        else ChronoUnit.DAYS.between(previousStart, previousEnd).toInt() + 1),
             deltaMinor = deltaMinor,
             deltaPercent = deltaPercent,
             dailyAverageMinor = dailyAvgMinor,
@@ -343,7 +387,7 @@ object ExpenseAnalytics {
     ): Int? {
         val tomorrow = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val latest = allExpenses.asSequence()
-            .filter { it.transactionType == transactionType && it.occurredAt < tomorrow }
+            .filter { !it.isRefunded && it.transactionType == transactionType && it.occurredAt < tomorrow }
             .maxOfOrNull { it.occurredAt } ?: return null
         val date = Instant.ofEpochMilli(latest).atZone(zone).toLocalDate()
         return when (periodType) {
@@ -381,7 +425,7 @@ object ExpenseAnalytics {
         zone: ZoneId = ZoneId.systemDefault()
     ): AnnualLedgerReport {
         val yearRecords = allExpenses.filter { exp ->
-            if (exp.currency != currency) return@filter false
+            if (exp.isRefunded || exp.currency != currency) return@filter false
             Instant.ofEpochMilli(exp.occurredAt).atZone(zone).year == year
         }
         val byMonth = yearRecords.groupBy { Instant.ofEpochMilli(it.occurredAt).atZone(zone).monthValue }
@@ -447,8 +491,6 @@ object ExpenseAnalytics {
         val endDateExclusive: LocalDate,
         val startMillis: Long,
         val endMillis: Long,
-        val prevStartMillis: Long,
-        val prevEndMillis: Long,
         val label: String,
         val elapsedDays: Long
     )
@@ -464,7 +506,6 @@ object ExpenseAnalytics {
                 val baseMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
                 val start = baseMonday.plusWeeks(offset.toLong())
                 val endExcl = start.plusWeeks(1)
-                val prevStart = start.minusWeeks(1)
                 val endIncl = endExcl.minusDays(1)
                 val crossYear = start.year != endIncl.year
                 val startFmt = if (crossYear || start.year != today.year) fullDateFmt else shortDateFmt
@@ -476,8 +517,6 @@ object ExpenseAnalytics {
                     endDateExclusive = endExcl,
                     startMillis = start.atStartOfDay(zone).toInstant().toEpochMilli(),
                     endMillis = endExcl.atStartOfDay(zone).toInstant().toEpochMilli(),
-                    prevStartMillis = prevStart.atStartOfDay(zone).toInstant().toEpochMilli(),
-                    prevEndMillis = start.atStartOfDay(zone).toInstant().toEpochMilli(),
                     label = label,
                     elapsedDays = elapsed
                 )
@@ -487,7 +526,6 @@ object ExpenseAnalytics {
                 val ym = YearMonth.from(today).plusMonths(offset.toLong())
                 val start = ym.atDay(1)
                 val endExcl = ym.plusMonths(1).atDay(1)
-                val prevStart = ym.minusMonths(1).atDay(1)
                 val label = "${ym.year}年${ym.monthValue}月"
                 val elapsed = computeElapsedDays(start, endExcl, today)
                 PeriodWindow(
@@ -495,8 +533,6 @@ object ExpenseAnalytics {
                     endDateExclusive = endExcl,
                     startMillis = start.atStartOfDay(zone).toInstant().toEpochMilli(),
                     endMillis = endExcl.atStartOfDay(zone).toInstant().toEpochMilli(),
-                    prevStartMillis = prevStart.atStartOfDay(zone).toInstant().toEpochMilli(),
-                    prevEndMillis = start.atStartOfDay(zone).toInstant().toEpochMilli(),
                     label = label,
                     elapsedDays = elapsed
                 )
@@ -506,7 +542,6 @@ object ExpenseAnalytics {
                 val year = today.year + offset
                 val start = LocalDate.of(year, 1, 1)
                 val endExcl = LocalDate.of(year + 1, 1, 1)
-                val prevStart = LocalDate.of(year - 1, 1, 1)
                 val label = "${year}年"
                 val elapsed = computeElapsedDays(start, endExcl, today)
                 PeriodWindow(
@@ -514,8 +549,6 @@ object ExpenseAnalytics {
                     endDateExclusive = endExcl,
                     startMillis = start.atStartOfDay(zone).toInstant().toEpochMilli(),
                     endMillis = endExcl.atStartOfDay(zone).toInstant().toEpochMilli(),
-                    prevStartMillis = prevStart.atStartOfDay(zone).toInstant().toEpochMilli(),
-                    prevEndMillis = start.atStartOfDay(zone).toInstant().toEpochMilli(),
                     label = label,
                     elapsedDays = elapsed
                 )

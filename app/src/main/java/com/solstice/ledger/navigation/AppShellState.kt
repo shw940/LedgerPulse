@@ -3,7 +3,6 @@ package com.solstice.ledger.navigation
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import com.solstice.ledger.core.model.LedgerTimeFormatters
-import com.solstice.ledger.feature.home.BatchImportedEvent
 import com.solstice.ledger.feature.home.RecordedExpenseEvent
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -18,15 +17,10 @@ class AppShellViewModel : ViewModel() {
     val selectedMonth: StateFlow<YearMonth> = mutableMonth.asStateFlow()
 
     private val recordedChannel = Channel<RecordedExpenseEvent>(Channel.CONFLATED)
-    private val batchImportedChannel = Channel<BatchImportedEvent>(Channel.CONFLATED)
     val recordedEvents: Flow<RecordedExpenseEvent> = recordedChannel.receiveAsFlow()
-    val batchImportedEvents: Flow<BatchImportedEvent> = batchImportedChannel.receiveAsFlow()
 
     private val _sharedImageUris = MutableStateFlow<List<Uri>>(emptyList())
     val sharedImageUris: StateFlow<List<Uri>> = _sharedImageUris.asStateFlow()
-
-    private val _sharedImportFileUris = MutableStateFlow<List<Uri>>(emptyList())
-    val sharedImportFileUris: StateFlow<List<Uri>> = _sharedImportFileUris.asStateFlow()
 
     private val _deepLinkExpenseId = MutableStateFlow<Long?>(null)
     val deepLinkExpenseId: StateFlow<Long?> = _deepLinkExpenseId.asStateFlow()
@@ -43,14 +37,6 @@ class AppShellViewModel : ViewModel() {
 
     fun clearSharedImageUris() {
         _sharedImageUris.value = emptyList()
-    }
-
-    fun setSharedImportFileUris(uris: List<Uri>) {
-        _sharedImportFileUris.value = uris
-    }
-
-    fun clearSharedImportFileUris() {
-        _sharedImportFileUris.value = emptyList()
     }
 
     fun setDeepLinkExpenseId(expenseId: Long?) {
@@ -78,10 +64,5 @@ class AppShellViewModel : ViewModel() {
     fun emitRecorded(event: RecordedExpenseEvent) {
         jumpToMonthOf(event.occurredAt)
         recordedChannel.trySend(event)
-    }
-
-    fun emitBatchImported(event: BatchImportedEvent) {
-        event.latestOccurredAt?.let(::jumpToMonthOf)
-        batchImportedChannel.trySend(event)
     }
 }

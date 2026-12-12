@@ -57,7 +57,6 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -219,7 +218,6 @@ fun SettingsHomeScreen(
     onOpenMemory: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenAbout: () -> Unit,
-    onOpenBatchImport: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -320,13 +318,6 @@ fun SettingsHomeScreen(
                     title = "记账记忆",
                     summary = if (memoryCount == 0) "暂无" else "$memoryCount 条",
                     onClick = onOpenMemory
-                )
-                GroupDivider(startIndent = EntryDividerIndent)
-                SettingsEntry(
-                    icon = Icons.Rounded.UploadFile,
-                    title = "批量导入",
-                    summary = "图片 · CSV · Excel · PDF",
-                    onClick = onOpenBatchImport
                 )
             }
         }
@@ -505,6 +496,11 @@ private fun LazyListScope.autoCapturePageContent(
     item(key = "switches") {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SettingsSectionLabel("监听")
+            Text(
+                "只自动记录支出，收入请手动录入。退款仅在明确对应原消费时自动抵扣。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             AutoCaptureSwitches(
                 settings = settings,
                 permissionStatus = permissionStatus,

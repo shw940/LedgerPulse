@@ -139,7 +139,10 @@ data class TransactionEvidence(
     val matchStatus: EvidenceMatchStatus,
     val candidateExpenseIds: List<Long> = emptyList(),
     val aiReason: String = "",
-    val recognizerTag: String = "AI"
+    val recognizerTag: String = "AI",
+    // 仅保存能从同一支付凭证核实的优惠前金额，不保存原文。
+    val verifiedOriginalMinor: Long? = null,
+    val timeReliable: Boolean = false
 ) {
     fun paymentMethodDisplay(): String = fundingAccount.ifBlank { paymentChannel }
 }
@@ -223,7 +226,6 @@ data class ExtractedTransaction(
     val itemSummary: String = "",
     val note: String = "",
     val fundingAccount: String = "",
-    val orderNo: String = "",
     val occurredAt: Long? = null,
     val recognizerTag: String = "AI",
     val isAmbiguous: Boolean = false

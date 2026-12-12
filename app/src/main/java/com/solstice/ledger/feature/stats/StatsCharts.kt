@@ -116,9 +116,10 @@ private class AnimatedChartRatios(
 @Composable
 private fun rememberAnimatedChartRatios(
     buckets: List<TrendBucket>,
-    averageMinor: Long
+    averageMinor: Long,
+    scaleMax: Long = 1L
 ): AnimatedChartRatios {
-    val maxVal = (buckets.maxOfOrNull { it.amountMinor } ?: 0L).coerceAtLeast(1L)
+    val maxVal = maxOf(scaleMax, buckets.maxOfOrNull { it.amountMinor } ?: 0L)
     val targetRatios = remember(buckets, maxVal) {
         buckets.map { (it.amountMinor.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f) }
     }
@@ -279,15 +280,20 @@ internal fun ChartCalloutBanner(
 
 @Composable
 internal fun InteractiveTrendLineChart(
-    buckets: List<TrendBucket>,
+    current: List<TrendBucket>,
+    comparison: List<TrendBucket>,
     selectedIdx: Int?,
     averageMinor: Long,
     lineColorProvider: () -> Color,
     onSelectIndex: (Int) -> Unit,
     onDrillDownIndex: (Int) -> Unit
 ) {
-    val animatedRatios = rememberAnimatedChartRatios(buckets = buckets, averageMinor = averageMinor)
-    val maxVal = (buckets.maxOfOrNull { it.amountMinor } ?: 0L).coerceAtLeast(1L)
+    // 短月没有的日期不补零，横轴按两期中较长的一期对齐。
+    val buckets = remember(current, comparison) { current + comparison.drop(current.size) }
+    val maxVal = (current.maxOfOrNull { it.amountMinor } ?: 0L).coerceAtLeast(1L)
+    val scale = maxOf(maxVal, comparison.maxOfOrNull { it.amountMinor } ?: 0L)
+    val animatedRatios = rememberAnimatedChartRatios(current, averageMinor, scale)
+    val comparisonColor = MaterialTheme.colorScheme.tertiary
     val peakIndex = buckets.indexOfFirst { it.amountMinor == maxVal && it.amountMinor > 0L }
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val nodeSurface = MaterialTheme.colorScheme.surfaceContainer
@@ -424,7 +430,14 @@ internal fun InteractiveTrendLineChart(
                     )
                 }
 
-                val points = buckets.indices.map { idx ->
+                var prior: Offset? = null
+                comparison.forEachIndexed { index, bucket ->
+                    val point = Offset(padX + index * step, padTop + usableH * (1f - bucket.amountMinor.toFloat() / scale))
+                    prior?.let { drawLine(comparisonColor, it, point, 2.dp.toPx(), pathEffect = avgDashEffect) }
+                    drawCircle(comparisonColor, if (index == selectedIdx) 4.dp.toPx() else 2.dp.toPx(), point)
+                    prior = point
+                }
+                val points = current.indices.map { idx ->
                     val x = if (buckets.size == 1) size.width / 2f else padX + idx * step
                     val ratio = animatedRatios.ratioAt(idx).coerceIn(0f, 1f)
                     val y = padTop + usableH * (1f - ratio)

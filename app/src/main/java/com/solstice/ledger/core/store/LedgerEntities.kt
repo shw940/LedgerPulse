@@ -89,7 +89,9 @@ data class TransactionEvidenceEntity(
     @ColumnInfo(name = "match_status") val matchStatus: String,
     @ColumnInfo(name = "candidate_expense_ids") val candidateExpenseIdsCsv: String,
     @ColumnInfo(name = "ai_reason") val aiReason: String,
-    @ColumnInfo(name = "recognizer_tag") val recognizerTag: String
+    @ColumnInfo(name = "recognizer_tag") val recognizerTag: String,
+    @ColumnInfo(name = "verified_original_minor") val verifiedOriginalMinor: Long? = null,
+    @ColumnInfo(name = "time_reliable", defaultValue = "0") val timeReliable: Boolean = false
 )
 
 /**
@@ -237,7 +239,9 @@ fun TransactionEvidenceEntity.toDomain(): TransactionEvidence {
             .split(",")
             .mapNotNull { it.trim().toLongOrNull() },
         aiReason = aiReason,
-        recognizerTag = recognizerTag
+        recognizerTag = recognizerTag,
+        verifiedOriginalMinor = verifiedOriginalMinor,
+        timeReliable = timeReliable
     )
 }
 
@@ -264,7 +268,9 @@ fun TransactionEvidence.toEntity(): TransactionEvidenceEntity = TransactionEvide
     matchStatus = matchStatus.name,
     candidateExpenseIdsCsv = candidateExpenseIds.joinToString(","),
     aiReason = aiReason,
-    recognizerTag = recognizerTag
+    recognizerTag = recognizerTag,
+    verifiedOriginalMinor = verifiedOriginalMinor,
+    timeReliable = timeReliable
 )
 
 fun FailedNotificationEntity.toDomain(): FailedNotificationItem = FailedNotificationItem(

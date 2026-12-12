@@ -60,10 +60,8 @@ import com.solstice.ledger.feature.detail.CreateExpenseConfirmScreen
 import com.solstice.ledger.feature.detail.ExpenseDetailScreen
 import com.solstice.ledger.feature.entry.AddExpenseScreen
 import com.solstice.ledger.feature.entry.CaptureDraftViewModel
-import com.solstice.ledger.feature.home.BatchImportedEvent
 import com.solstice.ledger.feature.home.HomeScreen
 import com.solstice.ledger.feature.home.RecordedExpenseEvent
-import com.solstice.ledger.feature.importing.BatchImportScreen
 import com.solstice.ledger.feature.onboarding.OnboardingScreen
 import com.solstice.ledger.feature.search.SearchScreen
 import com.solstice.ledger.feature.settings.AboutSettingsScreen
@@ -97,7 +95,6 @@ private object Routes {
     const val SETTINGS_ABOUT = "settings/about"
     const val SETTINGS_LOGS = "settings/logs"
     const val SEARCH = "search"
-    const val BATCH_IMPORT = "batch_import"
     const val DETAIL = "detail/{expenseId}"
     const val ADD = "add?autoPick={autoPick}&type={type}"
     const val CREATE_CONFIRM = "create_confirm"
@@ -125,7 +122,6 @@ internal fun LedgerAppRoot(
     var showPermissionSheet by remember { mutableStateOf(false) }
     val selectedMonth by shellViewModel.selectedMonth.collectAsStateWithLifecycle()
     val sharedImageUris by shellViewModel.sharedImageUris.collectAsStateWithLifecycle()
-    val sharedImportFileUris by shellViewModel.sharedImportFileUris.collectAsStateWithLifecycle()
     val deepLinkExpenseId by shellViewModel.deepLinkExpenseId.collectAsStateWithLifecycle()
     val openScreenshotCapture by shellViewModel.openScreenshotCapture.collectAsStateWithLifecycle()
     val openUpdateFromNotification by shellViewModel.openUpdateFromNotification.collectAsStateWithLifecycle()
@@ -168,14 +164,6 @@ internal fun LedgerAppRoot(
         if (navReady && sharedImageUris.isNotEmpty() && currentRoute != Routes.ADD) {
             navController.navigate(Routes.add(autoPick = false)) {
                 popUpTo(Routes.HOME) { inclusive = false }
-                launchSingleTop = true
-            }
-        }
-    }
-    LaunchedEffect(navReady, sharedImportFileUris) {
-        if (navReady && sharedImportFileUris.isNotEmpty()) {
-            navController.navigate(Routes.BATCH_IMPORT) {
-                popUpTo(Routes.BATCH_IMPORT) { inclusive = false }
                 launchSingleTop = true
             }
         }
@@ -321,7 +309,6 @@ internal fun LedgerAppRoot(
                             selectedMonth = selectedMonth,
                             onSelectMonth = shellViewModel::selectMonth,
                             recordedEvents = shellViewModel.recordedEvents,
-                            batchImportedEvents = shellViewModel.batchImportedEvents,
                             expenses = expenses,
                             isLoading = expensesOrNull == null,
                             pendingEvidences = pendingEvidences,
@@ -335,8 +322,11 @@ internal fun LedgerAppRoot(
                             onOpenMonitoredApps = {
                                 navController.navigate(Routes.SETTINGS_MONITORED_APPS) { launchSingleTop = true }
                             },
-                            onMergePending = { evidenceId, targetId ->
-                                app.expenseManager.resolvePendingMerge(evidenceId, targetId)
+                            onReadSources = { id ->
+                                app.store.getEvidencesForExpense(id).map { it.sourceAppName.ifBlank { it.sourceType.label } }.distinct()
+                            },
+                            onMergePending = { evidenceId, target, amount ->
+                                app.expenseManager.resolvePendingMerge(evidenceId, target.id, amount, expected = target)
                             },
                             onCreateNewFromPending = { evidenceId ->
                                 app.expenseManager.resolvePendingCreateNew(evidenceId)
@@ -405,9 +395,6 @@ internal fun LedgerAppRoot(
                             },
                             onOpenAbout = {
                                 navController.navigate(Routes.SETTINGS_ABOUT) { launchSingleTop = true }
-                            },
-                            onOpenBatchImport = {
-                                navController.navigate(Routes.BATCH_IMPORT) { launchSingleTop = true }
                             },
                             modifier = topLevelModifier
                         )
@@ -507,31 +494,6 @@ internal fun LedgerAppRoot(
                             permissionStatus = permissionStatus,
                             onShowNotice = showNotice,
                             onBack = { popBackFrom(Routes.SETTINGS_LOGS) }
-                        )
-                    }
-
-                    composable(Routes.BATCH_IMPORT) {
-                        BatchImportScreen(
-                            modelConfigured = settings.modelConfig.isConfigured,
-                            incomingFileUris = sharedImportFileUris,
-                            onClearIncomingFiles = shellViewModel::clearSharedImportFileUris,
-                            engine = app.batchImportEngine,
-                            onOpenModelConfig = {
-                                navController.navigate(Routes.SETTINGS_AI_MODEL) { launchSingleTop = true }
-                            },
-                            onBack = { navController.popBackStack() },
-                            onImportCommitted = { result ->
-                                shellViewModel.emitBatchImported(
-                                    BatchImportedEvent(
-                                        importedCount = result.importedCount,
-                                        latestOccurredAt = result.latestOccurredAt
-                                    )
-                                )
-                                navController.navigate(Routes.HOME) {
-                                    popUpTo(Routes.HOME) { inclusive = true }
-                                    launchSingleTop = true
-                                }
-                            }
                         )
                     }
 
@@ -646,7 +608,6 @@ internal fun LedgerAppRoot(
                                         categorySecondary = finalDraft.categorySecondary,
                                         itemSummary = finalDraft.itemSummary,
                                         fundingAccount = finalDraft.fundingAccount,
-                                        orderNo = finalDraft.orderNo,
                                         note = finalDraft.note,
                                         occurredAt = finalDraft.occurredAt,
                                         recognizerTag = finalDraft.recognizerTag.ifBlank { "VLM" }
@@ -661,7 +622,6 @@ internal fun LedgerAppRoot(
                                         categorySecondary = finalDraft.categorySecondary,
                                         itemSummary = finalDraft.itemSummary,
                                         fundingAccount = finalDraft.fundingAccount,
-                                        orderNo = finalDraft.orderNo,
                                         note = finalDraft.note,
                                         occurredAt = finalDraft.occurredAt
                                     )

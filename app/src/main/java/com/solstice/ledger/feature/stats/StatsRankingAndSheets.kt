@@ -368,15 +368,6 @@ internal fun CategoryRankingListItem(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    val deltaPct = stat.deltaPercent
-                    if (deltaPct != null && abs(deltaPct) >= 10f) {
-                        val isUp = deltaPct > 0f
-                        Text(
-                            text = "${if (isUp) "↑" else "↓"}${abs(deltaPct).roundToInt()}%",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                 }
                 Text(
                     text = MoneyFormatters.formatAmount(stat.amountMinor, currency),
@@ -392,7 +383,9 @@ internal fun CategoryRankingListItem(
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
-                    text = "${stat.count} 笔",
+                    text = "${stat.count} 笔  ·  " + if (stat.previousAmountMinor == 0L) "同期暂无记录"
+                        else comparisonText(stat.comparableAmountMinor - stat.previousAmountMinor, currency, transactionType) +
+                            (stat.deltaPercent?.takeIf { abs(it) >= 10f }?.let { "  ${if (it > 0) "↑" else "↓"}${abs(it).roundToInt()}%" } ?: ""),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

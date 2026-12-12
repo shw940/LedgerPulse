@@ -43,17 +43,6 @@ class RoomLedgerStore(private val db: LedgerDatabase) : LedgerStore {
     override suspend fun insertExpense(expense: Expense): Long =
         expenseDao.insert(expense.toEntity())
 
-    override suspend fun insertBatch(records: List<Pair<Expense, TransactionEvidence>>): List<Long> {
-        if (records.isEmpty()) return emptyList()
-        return db.withTransaction {
-            records.map { (expense, evidence) ->
-                val expenseId = expenseDao.insert(expense.toEntity())
-                evidenceDao.insert(evidence.copy(expenseId = expenseId).toEntity())
-                expenseId
-            }
-        }
-    }
-
     override suspend fun updateExpense(expense: Expense) {
         expenseDao.update(expense.toEntity())
     }

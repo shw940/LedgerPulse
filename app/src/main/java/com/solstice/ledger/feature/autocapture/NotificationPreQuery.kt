@@ -21,7 +21,7 @@ class NotificationPreQuery(private val store: LedgerStore) {
             val amounts = markedAmount.findAll(text).mapNotNull { m ->
                 MoneyFormatters.parseMajorToMinor(m.groupValues[1].ifEmpty { m.groupValues[2] })
             }.toSet()
-            expensesInWindow(referenceTimeMillis - 30 * 86_400_000L, referenceTimeMillis + CLOCK_DRIFT, TransactionType.EXPENSE)
+            refundExpenses(referenceTimeMillis)
                 .filterNot { it.id in recentIds }
                 .sortedByDescending { expense ->
                     val merchant = expense.merchant.isNotBlank() && text.contains(expense.merchant, ignoreCase = true)
@@ -59,9 +59,12 @@ class NotificationPreQuery(private val store: LedgerStore) {
     }
 
     internal suspend fun recentExpenses(reference: Long): List<Expense> =
-        expensesInWindow(reference - RECENT_WINDOW, reference + RECENT_WINDOW, null)
+        expensesInWindow(reference - RECENT_WINDOW, reference + RECENT_WINDOW, TransactionType.EXPENSE)
 
     // 按 occurredAt 倒序翻页，边界毫秒内的并列账单留到下一页一起处理。
+    internal suspend fun refundExpenses(reference: Long): List<Expense> =
+        expensesInWindow(reference - 30 * 86_400_000L, reference + CLOCK_DRIFT, TransactionType.EXPENSE)
+
     private suspend fun expensesInWindow(since: Long, until: Long, type: TransactionType?): List<Expense> = buildList {
         var end = until
         while (end >= since) {
@@ -86,10 +89,9 @@ class NotificationPreQuery(private val store: LedgerStore) {
         private const val PAGE_SIZE = 30
         internal const val RECENT_WINDOW = 150 * 60_000L
         private const val CLOCK_DRIFT = 3 * 60_000L
-        private val refundWords = listOf("退款", "退回", "撤销", "冲正", "退货", "返还", "退单")
         private val transferWords = listOf("转账", "转入", "转出", "互转", "还款", "提现", "充值", "划转")
         private val fourDigits = Regex("""(?<!\d)(\d{4})(?!\d)""")
         private val markedAmount = Regex("""(?:[¥￥$€£]|人民币|CNY|USD|JPY|HKD|GBP|EUR)\s*(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s*(?:元|块)""", RegexOption.IGNORE_CASE)
-        fun isRefundLike(text: String) = refundWords.any(text::contains)
+        fun isRefundLike(text: String) = NotificationPreFilter.isRefund(text)
     }
 }

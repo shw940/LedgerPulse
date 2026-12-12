@@ -12,9 +12,6 @@ import com.solstice.ledger.core.model.AiSettings
 import com.solstice.ledger.core.model.LedgerTimeFormatters
 import com.solstice.ledger.core.model.MemoryType
 import com.solstice.ledger.core.model.UserMemory
-import com.solstice.ledger.feature.importing.BatchAiExtractor
-import com.solstice.ledger.feature.importing.BatchCandidateStatus
-import com.solstice.ledger.feature.importing.BatchExtractionResult
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -149,7 +146,7 @@ class OpenAiCompatibleClientTest {
     fun `screenshots travel in one request and preserve the summary and note separately`() = runTest {
         val client = client {
             200 to chatReply("""
-                {"v":1,"decision":"RECORD","transaction":{"amount":"17.00","merchant":"咖啡店","category_primary":"餐饮",
+                {"v":1,"decision":"RECORD","transaction":{"tx_type":"EXPENSE","amount":"17.00","merchant":"咖啡店","category_primary":"餐饮",
                  "category_secondary":"饮品","occurred_at":"12-09 08:45","card_last4":"1234",
                  "item_summary":"两杯美式","note":"店铺券抵扣5元"}}
             """.trimIndent())
@@ -180,62 +177,6 @@ class OpenAiCompatibleClientTest {
         assertEquals(config.modelId, result.recognizerTag)
     }
 
-    @Test
-    fun `text batch includes memories and retains both valid and skipped records`() = runTest {
-        val client = client {
-            200 to chatReply("""
-                {"v":1,"records":[
-                  {"row_ref":1,"action":"IMPORT","transaction":{"amount":"17","merchant":"街角咖啡","occurred_at":"2026-12-10",
-                   "item_summary":"冰美式"}},
-                  {"row_ref":2,"action":"SKIP","skip_reason":"零钱提现","transaction":{"amount":500}}
-                ]}
-            """.trimIndent())
-        }
-        val extractor = BatchAiExtractor(client, { settings }) {
-            listOf(UserMemory(
-                type = MemoryType.MERCHANT_CATEGORY,
-                matchKey = "街角咖啡",
-                valuePrimary = "餐饮",
-                valueSecondary = "饮品"
-            ))
-        }
-        val rows = "街角咖啡,17.00\n提现,500.00"
-        val result = extractor.extractBatchFromTextChunk(rows, "商户,金额", "账单.csv")
-
-        val messages = requestJson().getJSONArray("messages")
-        assertFalse(messages.getJSONObject(0).getString("content").contains("街角咖啡"))
-        assertEquals(8192, requestJson().getInt("max_tokens"))
-        val text = messages.getJSONObject(1).getString("content")
-        assertTrue(text.contains("商户,金额"))
-        assertTrue(text.contains("账单.csv"))
-        assertTrue(text.contains("[#1] 街角咖啡,17.00\n[#2] 提现,500.00"))
-        assertEquals("饮品", result.records.first().categorySecondary)
-        assertEquals(config.modelId, result.recognizerTag)
-        assertEquals(
-            listOf(BatchCandidateStatus.VALID, BatchCandidateStatus.SKIPPED),
-            result.records.map { it.status }
-        )
-        val (coffee, transfer) = result.records
-        assertEquals(1700L, coffee.amountMinor)
-        assertEquals("冰美式", coffee.itemSummary)
-        assertEquals(LedgerTimeFormatters.parseOccurredAtText("2026-12-10"), coffee.occurredAt)
-        assertEquals("零钱提现", transfer.skipReason)
-        assertEquals(50000L, transfer.amountMinor)
-    }
-
-    @Test
-    fun `batch skips blank text, rejects missing images and propagates memory errors`() = runTest {
-        val failure = IllegalStateException("无法读取用户记忆")
-        val extractor = BatchAiExtractor(client { error("unexpected HTTP call") }, { settings }) { throw failure }
-
-        val blank = extractor.extractBatchFromTextChunk("  ", "", "")
-        assertEquals(BatchExtractionResult(emptyList(), config.modelId), blank)
-        val missing = runCatching { extractor.extractBatchFromImages(emptyList(), "") }.exceptionOrNull()
-        assertTrue(missing is RecognitionException)
-        assertEquals("未提供待识别图片", missing!!.message)
-        assertSame(failure, runCatching { extractor.extractBatchFromTextChunk("内容", "", "") }.exceptionOrNull())
-        assertTrue(requests.isEmpty())
-    }
 
     @Test
     fun `connection failures retry the same request`() = runTest {
@@ -250,18 +191,7 @@ class OpenAiCompatibleClientTest {
     }
 
     @Test
-    fun `json null fields never persist literal null and prefixed brackets do not break batch json`() = runTest {
-        val rawBatch = """[说明] 以下是提取结果：{"v":1,"records":[{"row_ref":1,"action":"IMPORT","transaction":{"amount":12,"currency":null,"merchant":null,"payment_method":"招行卡 *1234","item_summary":null,"order_no":null,"note":null}}]}"""
-        val parsed = BatchAiExtractor.parseBatchExtractionJson(rawBatch, defaultTime = 1_700_000_000_000L, tag = "test")
-        assertEquals(1, parsed.records.size)
-        val rec = parsed.records.single()
-        assertEquals("CNY", rec.currency)
-        assertEquals("", rec.merchant)
-        assertEquals("招行卡 *1234", rec.paymentMethod)
-        assertEquals("", rec.itemSummary)
-        assertEquals("", rec.orderNo)
-        assertEquals("", rec.note)
-
+    fun `length truncation is reported even when reasoning content is null`() = runTest {
         val emptyClient = client {
             200 to """{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"partial","reasoning_content":null}}]}"""
         }
@@ -277,7 +207,9 @@ class OpenAiCompatibleClientTest {
         assertEquals("无交易", assist.extractFromScreenshots(images).ignoreReason)
         reply = """{"v":1,"decision":"AMBIGUOUS"}"""
         assertTrue(assist.extractFromScreenshots(images).isAmbiguous)
-        reply = """{"v":1,"decision":"RECORD","transaction":{"amount_minor":1200}}"""
+        reply = """{"v":1,"decision":"RECORD","transaction":{"tx_type":"INCOME","amount":"15"}}"""
+        assertEquals("收入请手动录入", assist.extractFromScreenshots(images).ignoreReason)
+        reply = """{"v":1,"decision":"RECORD","transaction":{"tx_type":"EXPENSE","amount_minor":1200}}"""
         assertTrue(runCatching { assist.extractFromScreenshots(images) }.exceptionOrNull() is RecognitionException)
     }
 

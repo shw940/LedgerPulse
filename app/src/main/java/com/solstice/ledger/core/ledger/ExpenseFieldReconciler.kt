@@ -42,7 +42,7 @@ object ExpenseFieldReconciler {
                 merchant = evidence.merchant, categoryPrimary = evidence.categoryPrimary, categorySecondary = evidence.categorySecondary,
                 itemSummary = evidence.itemSummary, legacyItems = evidence.legacyItems,
                 purchasePlatform = evidence.purchasePlatform, paymentChannel = evidence.paymentChannel,
-                fundingAccount = evidence.fundingAccount, orderNo = evidence.orderNo, occurredAt = evidence.occurredAt, note = ""
+                fundingAccount = evidence.fundingAccount, occurredAt = evidence.occurredAt, note = ""
             ),
             nowMillis = nowMillis,
             maxTimeRollbackMillis = AUTO_MERGE_TIME_WINDOW_MILLIS
@@ -93,7 +93,6 @@ object ExpenseFieldReconciler {
                 target.paymentChannel else target.paymentChannel.ifBlank { incoming.paymentChannel },
             fundingAccount = if (ExpenseField.FUNDING_ACCOUNT !in locked && (paymentScore(newMethod) > paymentScore(currentMethod) || betterCard))
                 newMethod else target.fundingAccount,
-            orderNo = if (ExpenseField.ORDER_NO in locked) target.orderNo else target.orderNo.ifBlank { incoming.orderNo },
             note = if (ExpenseField.NOTE in locked) target.note else target.note.ifBlank { incoming.note },
             occurredAt = if (ExpenseField.OCCURRED_AT !in locked && time > 1_577_836_800_000L &&
                 time < target.occurredAt && target.occurredAt - time <= maxTimeRollbackMillis) time else target.occurredAt,

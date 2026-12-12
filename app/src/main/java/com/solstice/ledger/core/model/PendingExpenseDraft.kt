@@ -16,7 +16,6 @@ data class PendingExpenseDraft(
     val categorySecondary: String = "",
     val itemSummary: String = "",
     val fundingAccount: String = "",
-    val orderNo: String = "",
     val note: String = "",
     val occurredAt: Long,
     val fromScreenshot: Boolean = false,

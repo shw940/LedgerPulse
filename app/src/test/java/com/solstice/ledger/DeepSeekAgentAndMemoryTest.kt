@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -123,7 +124,7 @@ class DeepSeekAgentAndMemoryTest {
         matchWindowExpiresAt = now + 120_000L)
 
     @Test
-    fun `delayed discount uses raw evidence and respects locked amount`() = runBlocking {
+    fun `late debit with generic merchant cannot override an expense using only an AI discount flag`() = runBlocking {
         val store = InMemoryLedgerStore()
         val id = store.insertExpense(expense())
         store.upsertMemory(MemoryType.OWN_CARD_LAST4, "1234", "招商银行储蓄卡 *1234")
@@ -136,21 +137,12 @@ class DeepSeekAgentAndMemoryTest {
         }, ::settings)
         val pipeline = TransactionPipeline(store, engine, ::settings, reminders, clock = { later })
         val sms = RawNotificationInput("system.sms","银行短信","sms",later,"招商银行","尾号1234消费15.90元", sourceType = EvidenceSourceType.SMS)
-        val result = pipeline.processNotification(sms) as PipelineOutcome.MatchedExisting
-        val updated = store.getExpenseById(id)!!
+        val result = pipeline.processNotification(sms) as PipelineOutcome.PendingReview
         val ev = store.getEvidenceById(result.evidenceId)!!
-        assertEquals(1590L, updated.amountMinor)
-        assertEquals("瑞幸咖啡", updated.merchant)
-        assertEquals("饮品", updated.categorySecondary)
-        assertEquals("招商银行储蓄卡 *1234", updated.fundingAccount)
-        assertEquals("尾号1234", ev.fundingAccount)
+        assertEquals(2000L, store.getExpenseById(id)!!.amountMinor)
+        assertEquals(1590L, ev.amountMinor)
         assertEquals("财付通", ev.merchant)
-        assertTrue(updated.note.contains("微信立减金"))
-        store.updateExpense(updated.copy(userLockedFields = setOf(ExpenseField.AMOUNT)))
-        amount = "12"
-        pipeline.processNotification(sms.copy(body = "尾号1234消费12元"))
-        assertEquals(1590L, store.getExpenseById(id)!!.amountMinor)
-        assertEquals(1, reminders.immediate.size)
+        assertTrue(reminders.immediate.isEmpty())
     }
 
     @Test
@@ -163,15 +155,15 @@ class DeepSeekAgentAndMemoryTest {
         var refundTimeText = "08:15"
         val engine = NotificationDecisionEngine(NotificationTestTransport {
             if (reverseDuringRequest) store.updateExpense(store.getExpenseById(id)!!.copy(isRefunded = true))
-            decision("REFUND", """{"tx_type":"INCOME","amount":"$amount","currency":"$currency","occurred_at":"$refundTimeText"}""", "c1")
+            decision("REFUND", """{"tx_type":"INCOME","amount":"$amount","currency":"$currency","merchant":"瑞幸咖啡","occurred_at":"$refundTimeText"}""", "c1")
         }, ::settings)
         val later = now + 7 * 86_400_000L
         val pipeline = TransactionPipeline(store, engine, ::settings, clock = { later })
         suspend fun refund(key: String) = pipeline.processNotification(RawNotificationInput(key, key, key, later,
-            "退款", "原路退回 $amount 元 $key"))
+            "退款", "瑞幸咖啡原路退回 $amount 元 $key"))
         assertTrue(refund("a") is PipelineOutcome.RefundApplied)
         refundTimeText = "10:35"
-        assertTrue(refund("b") is PipelineOutcome.IgnoredNonExpense)
+        assertTrue(refund("b") is PipelineOutcome.PendingReview)
         assertEquals(3500L, store.getExpenseById(id)!!.amountMinor)
         currency = "JPY"
         assertTrue(refund("c") is PipelineOutcome.PendingReview)
@@ -189,7 +181,7 @@ class DeepSeekAgentAndMemoryTest {
     }
 
     @Test
-    fun `refund without an original becomes income but an unknown reference requires review`() = runBlocking {
+    fun `unmatched refunds and unknown references both require review without income`() = runBlocking {
         val store = InMemoryLedgerStore()
         val original = store.insertExpense(expense())
         var ref: String? = "c999"
@@ -199,14 +191,14 @@ class DeepSeekAgentAndMemoryTest {
         val pipeline = TransactionPipeline(store, engine, ::settings, clock = { now })
         val event = RawNotificationInput("wallet", "钱包", "refund", now, "退款", "退款到账15元")
         val review = pipeline.processNotification(event) as PipelineOutcome.PendingReview
-        assertEquals(listOf(original), review.candidateIds)
+        assertTrue(review.candidateIds.isEmpty())
+        assertEquals(original, store.getAllExpenses().single().id)
         assertEquals(1, store.getAllExpenses().size)
         ref = null
-        val fallback = pipeline.processNotification(event.copy(notificationKey = "other", body = "另一商家退款15元")) as PipelineOutcome.RefundApplied
-        val income = store.getExpenseById(fallback.expenseId)!!
-        assertEquals(com.solstice.ledger.core.model.TransactionType.INCOME, income.transactionType)
-        assertEquals("退款", income.categoryPrimary)
-        assertEquals(1500L, income.amountMinor)
+        val fallback = pipeline.processNotification(event.copy(notificationKey = "other", body = "另一商家退款15元")) as PipelineOutcome.PendingReview
+        assertNull(ExpenseManager(store).resolvePendingCreateNew(fallback.evidenceId))
+        assertEquals(1, store.getAllExpenses().size)
+        assertEquals(2000L, store.getExpenseById(original)!!.amountMinor)
     }
 
     @Test
@@ -328,7 +320,6 @@ class DeepSeekAgentAndMemoryTest {
             categoryPrimary = "餐饮",
             categorySecondary = "饮品",
             fundingAccount = "招商银行储蓄卡 *1234",
-            orderNo = "",
             note = "",
             occurredAt = now
         )

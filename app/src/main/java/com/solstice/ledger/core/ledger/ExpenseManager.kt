@@ -36,7 +36,6 @@ class ExpenseManager(
         categorySecondary: String = "",
         itemSummary: String = "",
         fundingAccount: String,
-        orderNo: String? = null,
         note: String,
         occurredAt: Long
     ): Expense? = store.runInTransaction {
@@ -52,7 +51,6 @@ class ExpenseManager(
         val summary = if (current.legacyItems.isEmpty()) itemSummary.trim() else current.itemSummary
         val method = fundingAccount.trim()
         val methodChanged = method != current.paymentMethodDisplay().trim()
-        val order = orderNo?.trim() ?: current.orderNo
 
         val locked = current.userLockedFields.toMutableSet()
         if (amountMinor != current.amountMinor) locked.add(ExpenseField.AMOUNT)
@@ -62,7 +60,6 @@ class ExpenseManager(
         }
         if (summary != current.itemSummary) locked.add(ExpenseField.ITEM_SUMMARY)
         if (methodChanged) locked.add(ExpenseField.FUNDING_ACCOUNT)
-        if (order != current.orderNo) locked.add(ExpenseField.ORDER_NO)
         if (note.trim() != current.note) locked.add(ExpenseField.NOTE)
         if (occurredAt != current.occurredAt) locked.add(ExpenseField.OCCURRED_AT)
 
@@ -76,7 +73,6 @@ class ExpenseManager(
             itemSummary = summary,
             paymentChannel = if (methodChanged) "" else current.paymentChannel,
             fundingAccount = if (methodChanged) method else current.fundingAccount,
-            orderNo = order,
             note = note.trim(),
             occurredAt = occurredAt,
             updatedAt = clock(),
@@ -97,15 +93,23 @@ class ExpenseManager(
     private suspend fun getPendingEvidence(evidenceId: Long): TransactionEvidence? =
         store.getEvidenceById(evidenceId)?.takeIf { it.matchStatus == EvidenceMatchStatus.PENDING_REVIEW }
 
-    suspend fun resolvePendingMerge(evidenceId: Long, targetExpenseId: Long): Expense? {
+    suspend fun resolvePendingMerge(
+        evidenceId: Long,
+        targetExpenseId: Long,
+        confirmedAmount: Long? = null,
+        expected: Expense? = null
+    ): Expense? {
         var appliedRefund = false
         val merged = store.runInTransaction {
             val pending = getPendingEvidence(evidenceId) ?: return@runInTransaction null
             val current = store.getExpenseById(targetExpenseId) ?: return@runInTransaction null
-            if (current.isRefunded) return@runInTransaction null
+            if (current.isRefunded || current.transactionType != TransactionType.EXPENSE ||
+                current.currency != pending.currency || expected != null && expected != current
+            ) return@runInTransaction null
             val now = clock()
             val isRefundEvidence = pending.transactionType == TransactionType.INCOME && pending.categoryPrimary == "退款"
-            if (isRefundEvidence && current.transactionType == TransactionType.EXPENSE) {
+            if (isRefundEvidence) {
+                if (confirmedAmount != null) return@runInTransaction null
                 if (current.currency != pending.currency || pending.amountMinor <= 0L || pending.amountMinor > current.amountMinor) {
                     return@runInTransaction null
                 }
@@ -137,14 +141,23 @@ class ExpenseManager(
                 appliedRefund = true
                 return@runInTransaction updated
             }
-            val updated = ExpenseFieldReconciler.mergeEvidenceIntoExpense(current, pending, now)
+            if (pending.transactionType != TransactionType.EXPENSE || (confirmedAmount != null && confirmedAmount <= 0L)) {
+                return@runInTransaction null
+            }
+            val mergedFields = ExpenseFieldReconciler.mergeEvidenceIntoExpense(current, pending, now)
+            val updated = if (confirmedAmount == null) mergedFields else mergedFields.copy(
+                amountMinor = confirmedAmount,
+                editedByUser = true,
+                userLockedFields = mergedFields.userLockedFields + ExpenseField.AMOUNT
+            )
             store.updateExpense(updated)
             store.updateEvidence(
                 pending.copy(
                     expenseId = targetExpenseId,
                     matchStatus = EvidenceMatchStatus.MATCHED,
                     candidateExpenseIds = emptyList(),
-                    aiReason = "用户确认合并到候选账单"
+                    aiReason = if (confirmedAmount == null) "用户确认合并到候选账单"
+                        else "手动确认实付 ${MoneyFormatters.formatAmount(confirmedAmount, current.currency)}"
                 )
             )
             memoryLearner.learnFromMerge(
@@ -163,6 +176,7 @@ class ExpenseManager(
      */
     suspend fun resolvePendingCreateNew(evidenceId: Long): Long? = store.runInTransaction {
         val evidence = getPendingEvidence(evidenceId) ?: return@runInTransaction null
+        if (evidence.transactionType != TransactionType.EXPENSE) return@runInTransaction null
         val now = clock()
         val (normPrimary, normSecondary) = CategoryTaxonomy.normalize(
             evidence.categoryPrimary,
@@ -182,7 +196,6 @@ class ExpenseManager(
                 purchasePlatform = evidence.purchasePlatform,
                 paymentChannel = evidence.paymentChannel,
                 fundingAccount = evidence.fundingAccount,
-                orderNo = evidence.orderNo,
                 note = "",
                 occurredAt = evidence.occurredAt,
                 createdAt = now,

@@ -26,8 +26,7 @@ sealed interface NotificationAction {
 
     data class Create(val extracted: TxExtract, override val reason: String) : NotificationAction
     data class Merge(
-        val targetExpenseId: Long, val extracted: TxExtract, val isDiscountSettlement: Boolean,
-        val discountNote: String, override val reason: String
+        val targetExpenseId: Long, val extracted: TxExtract, override val reason: String
     ) : NotificationAction
     data class Refund(val targetExpenseId: Long?, val extracted: TxExtract, override val reason: String) : NotificationAction
     data class Ignore(val reasonType: String, override val reason: String) : NotificationAction

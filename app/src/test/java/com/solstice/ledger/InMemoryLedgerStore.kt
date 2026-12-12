@@ -124,15 +124,6 @@ class InMemoryLedgerStore : LedgerStore {
         return id
     }
 
-    override suspend fun insertBatch(records: List<Pair<Expense, TransactionEvidence>>): List<Long> =
-        runInTransaction {
-            records.map { (expense, evidence) ->
-                val expenseId = insertExpense(expense)
-                insertEvidence(evidence.copy(expenseId = expenseId))
-                expenseId
-            }
-        }
-
     override suspend fun updateExpense(expense: Expense) {
         expenses[expense.id] = expense
         transactions.changed()
@@ -183,7 +174,7 @@ class InMemoryLedgerStore : LedgerStore {
                 (transactionType == null || expense.transactionType == transactionType) &&
                 (pattern == null || listOf(
                     expense.merchant, expense.purchasePlatform, expense.fundingAccount,
-                    ExpenseItemCodec.encodeColumn(expense.itemSummary, expense.legacyItems), expense.note, expense.orderNo
+                    ExpenseItemCodec.encodeColumn(expense.itemSummary, expense.legacyItems), expense.note
                 ).any { pattern.matcher(it).find() })
         }.take(limit.coerceIn(1, 30))
     }

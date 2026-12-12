@@ -22,7 +22,6 @@ data class TxExtract(
     val categorySecondaryRaw: String = "",
     val paymentMethod: String = "",
     val cardLast4: String = "",
-    val orderNo: String = "",
     val occurredAtMillis: Long? = null,
     val occurredAtHasTime: Boolean = false,
     val itemSummary: String = "",
@@ -34,23 +33,22 @@ data class TxExtract(
 object TxExtractCodec {
     val fieldSpec = """
         transaction / extracted 字段：
-        tx_type 为 EXPENSE 或 INCOME。amount 为实收或实付的十进制正数字符串（如 "18.90"、"1500"），
+        tx_type 必填，为 EXPENSE 或 INCOME。amount 为实收或实付的十进制正数字符串（如 "18.90"、"1500"），
         order_total 为可选的优惠前订单金额。所有金额均用原币金额，禁止换算成分。currency 为三位币种码。
         merchant 仅填原文明示的商户或交易对方，未知留空，不得以微信支付、财付通、银行或分类名凑数。
         payment_method 仅在原文明示实际资金账户或银行卡时填写，未知留空，禁止凭微信或支付宝猜测微信零钱、支付宝余额。
         card_last4 为原文明示的银行卡四位尾号。
         category_primary、category_secondary 按分类表填写，未知留空。分类表：${CategoryTaxonomy.promptDescription()}。
-        order_no 为原文交易单号。occurred_at 填标准日期时间（如 "2026-12-11 14:25"、"12-11 14:25"、"14:25" 或 "2026-12-11"），不要编造年份。
+        occurred_at 填标准日期时间（如 "2026-12-11 14:25"、"12-11 14:25"、"14:25" 或 "2026-12-11"），不要编造年份。
         item_summary 从原文摘取一句简短商品或用途摘要（如「生椰拿铁」「打车」），原文未提或与商户重复则留空。
         note 仅记录优惠、立减、退款等额外说明，无则留空，勿重复商户或摘要。
     """.trimIndent()
 
     fun parse(
         obj: JSONObject,
-        referenceTimeMillis: Long,
-        allowNonPositiveAmount: Boolean = false
+        referenceTimeMillis: Long
     ): TxExtract {
-        val type = obj.optNullableString("tx_type") ?: "EXPENSE"
+        val type = obj.optNullableString("tx_type") ?: throw RecognitionException("未明确收支方向 tx_type")
         val currency = (obj.optNullableString("currency") ?: "CNY").uppercase(Locale.ROOT)
         if (!currency.matches(Regex("[A-Z]{3}"))) throw RecognitionException("无效币种 currency")
         val parsedTime = obj.optNullableString("occurred_at")?.let {
@@ -60,15 +58,14 @@ object TxExtractCodec {
         return TxExtract(
             transactionType = TransactionType.entries.find { it.name == type }
                 ?: throw RecognitionException("无效收支类型 tx_type"),
-            amountMinor = parseAmount(obj, "amount", allowNonPositive = allowNonPositiveAmount),
-            orderTotalMinor = parseAmount(obj, "order_total", allowNonPositive = false),
+            amountMinor = parseAmount(obj, "amount"),
+            orderTotalMinor = parseAmount(obj, "order_total"),
             currency = currency,
             merchant = obj.optNullableString("merchant").orEmpty(),
             categoryPrimaryRaw = obj.optNullableString("category_primary").orEmpty(),
             categorySecondaryRaw = obj.optNullableString("category_secondary").orEmpty(),
             paymentMethod = obj.optNullableString("payment_method").orEmpty(),
             cardLast4 = obj.optNullableString("card_last4").orEmpty(),
-            orderNo = obj.optNullableString("order_no").orEmpty(),
             occurredAtMillis = parsedTime?.epochMillis,
             occurredAtHasTime = parsedTime?.hasTimeOfDay == true,
             itemSummary = obj.optNullableString("item_summary").orEmpty(),
@@ -76,11 +73,10 @@ object TxExtractCodec {
         )
     }
 
-    private fun parseAmount(obj: JSONObject, key: String, allowNonPositive: Boolean): Long? {
+    private fun parseAmount(obj: JSONObject, key: String): Long? {
         val raw = obj.optNullableString(key) ?: return null
         val parsed = MoneyFormatters.parseSignedMajorToMinorAllowZero(raw)
         if (parsed != null && parsed > 0L) return parsed
-        if (allowNonPositive && parsed != null) return null
         throw RecognitionException("$key 必须是有效正数金额")
     }
 

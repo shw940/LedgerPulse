@@ -49,23 +49,26 @@ class NotificationDeduplicator(
         if (store.hasDedupExactKey(exactKey)) {
             return DedupResult(true, "精确重推事件去重", contentFingerprint, exactKey)
         }
-        if (store.hasRecentDedupFingerprint(contentFingerprint, nowMillis - shortDebounceWindowMs)) {
+        // 相同正文但不同系统事件键可能是两次独立消费。
+        val callback = sha256("callback|${input.notificationKey}|$contentFingerprint")
+        if (store.hasRecentDedupFingerprint(callback, nowMillis - shortDebounceWindowMs)) {
             return DedupResult(true, "3秒防抖窗口重复通知去重", contentFingerprint, exactKey)
         }
 
         // 双通道短信去重：同一条银行短信同时经过通知栏和原生短信广播时，按规范化正文去重
         val isSmsChannel = input.sourceType == EvidenceSourceType.SMS || isSmsAppPackage(input.packageName)
+        val broadcast = input.sourceType == EvidenceSourceType.SMS
         val smsBodyFingerprint = if (isSmsChannel && normBody.isNotBlank()) {
-            sha256("sms_body|$normBody")
+            sha256("sms_body|$broadcast|$normBody")
         } else null
 
         if (smsBodyFingerprint != null &&
-            store.hasRecentDedupFingerprint(smsBodyFingerprint, nowMillis - smsCrossChannelWindowMs)
+            store.hasRecentDedupFingerprint(sha256("sms_body|${!broadcast}|$normBody"), nowMillis - smsCrossChannelWindowMs)
         ) {
             return DedupResult(true, "短信双通道（通知栏/广播）重复事件去重", smsBodyFingerprint, exactKey)
         }
 
-        store.recordDedup(exactKey, contentFingerprint, nowMillis)
+        store.recordDedup(exactKey, callback, nowMillis)
         if (smsBodyFingerprint != null) {
             store.recordDedup(
                 exactKey = sha256("sms_cross|$exactKey|$smsBodyFingerprint"),

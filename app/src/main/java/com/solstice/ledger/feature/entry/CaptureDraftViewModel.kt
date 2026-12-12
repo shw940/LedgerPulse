@@ -49,7 +49,6 @@ internal data class CaptureEntryUiState(
     val vlmItemSummary: String get() = pendingDraft?.itemSummary.orEmpty()
     val vlmFundingAccount: String get() = pendingDraft?.fundingAccount.orEmpty()
     val vlmNote: String get() = pendingDraft?.note.orEmpty()
-    val hiddenOrderNo: String get() = pendingDraft?.orderNo.orEmpty()
     val recognizerTag: String get() = pendingDraft?.recognizerTag.orEmpty()
     val recognizedFromPhotos: Boolean get() = pendingDraft?.fromScreenshot == true
 
@@ -82,6 +81,14 @@ internal class CaptureDraftViewModel private constructor(
     private var recognitionJob: Job? = null
 
     fun setTransactionType(type: TransactionType) {
+        if (type == TransactionType.INCOME) {
+            recognitionJob?.cancel()
+            mutableState.update { it.copy(bannerState = null) }
+            if (mutableState.value.recognizedFromPhotos) {
+                mutableState.value = CaptureEntryUiState(transactionType = type, autoPickerConsumed = true)
+                return
+            }
+        }
         mutableState.update { state ->
             if (state.categoryPrimary in CategoryTaxonomy.categoriesFor(type)) {
                 state.copy(transactionType = type)
@@ -117,7 +124,7 @@ internal class CaptureDraftViewModel private constructor(
 
     fun recognizeUris(uris: List<Uri>) {
         val selected = uris.take(MAX_PICK_IMAGES)
-        if (selected.isEmpty()) return
+        if (selected.isEmpty() || uiState.value.transactionType != TransactionType.EXPENSE) return
         recognitionJob?.cancel()
         recognitionJob = viewModelScope.launch {
             val message = if (selected.size == 1) "正在识别图片..." else "正在联合识别 ${selected.size} 张图片..."
@@ -132,9 +139,9 @@ internal class CaptureDraftViewModel private constructor(
                     check(images.isNotEmpty()) { "无法读取所选图片" }
                     recognizeScreenshots(images)
                 }
-                if (extracted.isAmbiguous || !extracted.isExpense) {
+                if (extracted.isAmbiguous || !extracted.isExpense || extracted.transactionType != TransactionType.EXPENSE) {
                     setBanner(RecognizeBannerTone.ERROR, extracted.ignoreReason.ifBlank {
-                        if (extracted.isAmbiguous) "检测到多笔不同订单，请分开选图识别" else "未识别到有效收支记录"
+                        if (extracted.isAmbiguous) "检测到多笔不同订单，请分开选图识别" else "未识别到有效支出，收入请手动录入"
                     })
                     return@launch
                 }
@@ -151,7 +158,6 @@ internal class CaptureDraftViewModel private constructor(
                     categorySecondary = secondary,
                     itemSummary = extracted.itemSummary.trim(),
                     fundingAccount = extracted.fundingAccount.trim(),
-                    orderNo = extracted.orderNo.trim(),
                     note = extracted.note.trim(),
                     occurredAt = extracted.occurredAt ?: uiState.value.occurredAt,
                     fromScreenshot = true,
@@ -195,7 +201,6 @@ internal class CaptureDraftViewModel private constructor(
             categorySecondary = state.categorySecondary,
             itemSummary = state.vlmItemSummary,
             fundingAccount = state.vlmFundingAccount,
-            orderNo = state.hiddenOrderNo,
             note = state.vlmNote,
             occurredAt = state.occurredAt,
             fromScreenshot = state.recognizedFromPhotos,

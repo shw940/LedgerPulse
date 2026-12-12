@@ -290,7 +290,7 @@ internal fun AddExpenseScreen(
                     }
                 },
                 actions = {
-                    FilledTonalButton(
+                    if (state.transactionType == TransactionType.EXPENSE) FilledTonalButton(
                         onClick = {
                             photoPickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)

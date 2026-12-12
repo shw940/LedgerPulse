@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FailedNotificationEntity::class,
         UserMemoryEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class LedgerDatabase : RoomDatabase() {
@@ -105,6 +105,13 @@ abstract class LedgerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transaction_evidences ADD COLUMN verified_original_minor INTEGER")
+                db.execSQL("ALTER TABLE transaction_evidences ADD COLUMN time_reliable INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var instance: LedgerDatabase? = null
 
@@ -115,7 +122,7 @@ abstract class LedgerDatabase : RoomDatabase() {
                     LedgerDatabase::class.java,
                     "ledger_pulse.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { instance = it }
             }

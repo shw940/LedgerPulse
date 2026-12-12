@@ -29,7 +29,6 @@ private const val RECENT_FILTER = """
           OR funding_account LIKE '%' || :keyword || '%'
           OR item_summary LIKE '%' || :keyword || '%'
           OR note LIKE '%' || :keyword || '%'
-          OR order_no LIKE '%' || :keyword || '%'
       )
     ORDER BY occurred_at DESC, id DESC
     LIMIT :limit

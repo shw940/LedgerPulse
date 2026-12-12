@@ -66,7 +66,7 @@ class ExpenseAnalyticsAndSearchTest {
             expenseAt(2, LocalDate.of(2026, 12, 2), 3000, "瑞幸咖啡", "餐饮", "饮品"),
             expenseAt(3, LocalDate.of(2026, 12, 9), 2000, "滴滴出行", "交通", "打车"),
             // 上月 11月：¥50.00 -> 本月环比 +100%
-            expenseAt(4, LocalDate.of(2026, 11, 15), 5000, "超市", "购物", "日用"),
+            expenseAt(4, LocalDate.of(2026, 11, 5), 5000, "超市", "购物", "日用"),
             // 外币隔离：USD 10.00 不应混入 CNY 总额
             expenseAt(5, LocalDate.of(2026, 12, 5), 1000, "App Store", "娱乐", "影音会员", currency = "USD")
         )
@@ -251,7 +251,7 @@ class ExpenseAnalyticsAndSearchTest {
             expenseAt(3, LocalDate.of(2026, 12, 5), 6000, "山姆会员店", "购物", "超市", channel = "", account = "招商银行储蓄卡 *1234"),
             expenseAt(4, LocalDate.of(2026, 12, 9), 2000, "地铁", "交通", "地铁公交", channel = "", account = ""),
             // 上月（11月）餐饮 2000 -> 本月餐饮 4000，同分类环比 +100%
-            expenseAt(5, LocalDate.of(2026, 11, 18), 2000, "瑞幸咖啡", "餐饮", "饮品", channel = "", account = "微信零钱")
+            expenseAt(5, LocalDate.of(2026, 11, 8), 2000, "瑞幸咖啡", "餐饮", "饮品", channel = "", account = "微信零钱")
         )
 
         val month = ExpenseAnalytics.compute(
@@ -389,5 +389,73 @@ class ExpenseAnalyticsAndSearchTest {
         val novWeekOffset = ExpenseAnalytics.defaultWeekOffsetForMonth(YearMonth.of(2026, 11), today = today)
         assertEquals(-2, novWeekOffset)
         assertEquals("11/23 – 11/29", ExpenseAnalytics.periodLabel(StatsPeriodType.WEEK, novWeekOffset, today = today, zone = zone))
+    }
+
+    @Test
+    fun monthSwitchUsesComparableDaysAndIsolatesFutureEntriesAndCurrency() {
+        val today = LocalDate.of(2026, 12, 10)
+        val records = listOf(
+            expenseAt(1, today, 3000, "咖啡店", "餐饮", ""),
+            expenseAt(2, today.plusDays(1), 900, "咖啡店", "餐饮", ""),
+            expenseAt(3, today.minusMonths(1), 2500, "咖啡店", "餐饮", ""),
+            expenseAt(4, today.minusMonths(1).plusDays(1), 10000, "咖啡店", "餐饮", ""),
+            expenseAt(5, today.minusYears(1), 4000, "咖啡店", "餐饮", ""),
+            expenseAt(6, today.minusYears(1), 600, "车站", "交通", ""),
+            expenseAt(7, today.minusYears(1), 200, "咖啡店", "餐饮", "", currency = "USD"),
+            expenseAt(8, today.minusYears(1), 300, "咖啡店", "餐饮", "").copy(isRefunded = true)
+        )
+        fun summary(year: Boolean) = ExpenseAnalytics.compute(records, StatsPeriodType.MONTH, 0,
+            today = today, zone = zone, compareLastYear = year)
+        val month = summary(false)
+        assertEquals(3900L, month.totalMinor)
+        assertEquals(3000L, month.comparableTotalMinor)
+        assertEquals(500L, month.deltaMinor)
+        assertEquals(20f, month.deltaPercent!!, 0.01f)
+        assertEquals(10, month.previousTrend.size)
+        assertEquals(2500L, month.previousTrend.last().amountMinor)
+        val year = summary(true)
+        assertEquals(4600L, year.previousTotalMinor)
+        assertEquals(-1600L, year.deltaMinor)
+        assertEquals(600L, year.previousOnlyCategories["交通"])
+        assertEquals(-25f, year.categories.single().deltaPercent!!, 0.01f)
+        assertEquals(4600L, year.previousTrend.sumOf { it.amountMinor })
+    }
+
+    @Test
+    fun comparableRangesRespectShortMonthsLeapDaysAndFullHistoricalMonths() {
+        val march = LocalDate.of(2024, 3, 31)
+        val feb = expenseAt(1, LocalDate.of(2024, 2, 29), 1000, "车站", "交通", "")
+        val jan = expenseAt(2, LocalDate.of(2024, 1, 31), 2000, "车站", "交通", "")
+        val records = listOf(feb, jan)
+        val current = ExpenseAnalytics.compute(records, StatsPeriodType.MONTH, 0, today = march, zone = zone)
+        assertEquals(29, current.previousTrend.size)
+        assertEquals(1000L, current.previousTotalMinor)
+        val history = ExpenseAnalytics.compute(records, StatsPeriodType.MONTH, -1, today = march, zone = zone)
+        assertEquals(31, history.previousTrend.size)
+        assertEquals(2000L, history.previousTotalMinor)
+        val leap = LocalDate.of(2024, 2, 29)
+        val prior = listOf(expenseAt(3, leap.minusYears(1), 600, "车站", "交通", ""),
+            expenseAt(4, LocalDate.of(2023, 3, 1), 400, "车站", "交通", ""))
+        val year = ExpenseAnalytics.compute(prior + feb, StatsPeriodType.YEAR, 0, today = leap, zone = zone)
+        assertEquals(600L, year.previousTotalMinor)
+        assertEquals(2, year.previousTrend.size)
+        assertEquals(400L, year.deltaMinor)
+    }
+
+    @Test
+    fun newYearWeekIncomeComparesMondayThroughTodayOnly() {
+        val today = LocalDate.of(2026, 1, 1)
+        val incomes = listOf(0L, -3L, -7L, -6L, -10L).map {
+            expenseAt(it + 20, today.plusDays(it), 500, "公司", "工资", "").copy(transactionType = TransactionType.INCOME)
+        }
+        val week = ExpenseAnalytics.compute(incomes, StatsPeriodType.WEEK, 0, transactionType = TransactionType.INCOME,
+            today = today, zone = zone)
+        assertEquals(1000L, week.totalMinor)
+        assertEquals(1000L, week.previousTotalMinor)
+        assertEquals(4, week.previousTrend.size)
+        assertEquals(0L, week.deltaMinor)
+        val none = ExpenseAnalytics.compute(incomes, StatsPeriodType.WEEK, 0, today = today, zone = zone)
+        assertTrue(none.previousTrend.isEmpty())
+        assertNull(none.deltaPercent)
     }
 }

@@ -66,7 +66,7 @@ internal class NotificationTestTransport(
 
 internal fun decision(
     action: String, fields: String = "{}", ref: String? = null, discount: Boolean = false, note: String = ""
-): String = JSONObject().put("v", 1).put("action", action).put("extracted", JSONObject(fields))
+): String = JSONObject().put("v", 1).put("action", action).put("extracted", JSONObject(fields).apply { if (!has("tx_type")) put("tx_type", "EXPENSE") })
     .put("target_ref", ref).put("is_discount_settlement", discount).put("discount_note", note).toString()
 
 class TransactionPipelineTest {
@@ -116,7 +116,7 @@ class TransactionPipelineTest {
                 "com.lucky.luckyclient" -> """{"amount":"18.90","merchant":"瑞幸咖啡","category_primary":"餐饮",
                     "item_summary":"生椰拿铁"}"""
                 "com.tencent.mm" -> """{"amount":"18.90","merchant":"瑞幸咖啡"}"""
-                "system.sms" -> """{"amount":"18.90","merchant":"财付通-瑞幸","card_last4":"1234"}"""
+                "system.sms" -> """{"amount":"18.90","merchant":"财付通-瑞幸咖啡","card_last4":"1234"}"""
                 else -> error("意外来源 $source")
             }
             if (candidates.length() == 0) decision("CREATE", fields)
@@ -133,7 +133,7 @@ class TransactionPipelineTest {
             notificationKey = "k1",
             postTime = now,
             title = "瑞幸咖啡",
-            body = "生椰拿铁订单支付成功，实付18.90元"
+            body = "生椰拿铁订单微信支付成功，实付18.90元"
         )
         val n2 = RawNotificationInput(
             packageName = "com.tencent.mm",
@@ -150,7 +150,7 @@ class TransactionPipelineTest {
             postTime = now + 300_000L,
             sourceType = EvidenceSourceType.SMS,
             title = "招商银行",
-            body = "您尾号1234的储蓄卡在财付通-瑞幸消费18.90元"
+            body = "您尾号1234的储蓄卡在财付通-瑞幸咖啡消费18.90元"
         )
 
         val results = listOf(
@@ -159,7 +159,7 @@ class TransactionPipelineTest {
         ).awaitAll()
         val beforeSms = store.getAllExpenses().single()
         assertEquals("生椰拿铁", beforeSms.itemSummary)
-        assertEquals("", beforeSms.paymentMethodDisplay())
+        assertEquals("微信支付", beforeSms.paymentMethodDisplay())
         now = n3.postTime
         val bank = pipeline.processNotification(n3) as PipelineOutcome.MatchedExisting
         assertEquals(beforeSms.id, bank.expenseId)
@@ -212,67 +212,27 @@ class TransactionPipelineTest {
     }
 
     @Test
-    fun `independent purchases remain separate while a reliable order number matches`() = runTest {
+    fun `same merchant purchases stay independent and legacy identifiers cannot resolve ambiguity`() = runTest {
         val store = InMemoryLedgerStore()
         var now = 1_700_000_000_000L
         val pipeline = pipeline(store, { now }) { messages ->
-            val body = messages.getJSONObject("event").getString("body")
-            val fields = """{"amount":"18.90","merchant":"瑞幸咖啡","order_no":"ORD20261209001"}"""
-            when {
-                "ORD20261209002" in body -> decision("CREATE",
-                    """{"amount":"18.90","merchant":"瑞幸咖啡","order_no":"ORD20261209002"}""")
-                "支付成功" in body -> decision("CREATE", fields)
-                "ORD20261209001" in body -> {
-                    val candidates = messages.getJSONArray("candidates")
-                    val target = (0 until candidates.length()).map { candidates.getJSONObject(it) }
-                        .single { it.optString("order_no") == "ORD20261209001" }
-                    decision("MERGE", fields, target.getString("ref"))
-                }
-                else -> error("意外的通知内容 $body")
-            }
+            val fields = """{"amount":"18.90","merchant":"瑞幸咖啡","order_no":"ignored"}"""
+            val candidates = messages.getJSONArray("candidates")
+            for (i in 0 until candidates.length()) assertFalse(candidates.getJSONObject(i).has("order_no"))
+            if (messages.getJSONObject("event").getString("package_name") == "shop") decision("CREATE", fields)
+            else decision("MERGE", fields, "c1")
         }
-
-        val r1 = pipeline.processNotification(
-            RawNotificationInput(
-                packageName = "com.lucky.luckyclient",
-                appName = "瑞幸咖啡",
-                notificationKey = "w1",
-                postTime = now,
-                title = "瑞幸咖啡",
-                body = "生椰拿铁订单支付成功，实付18.90元，订单号ORD20261209001"
-            )
-        )
-        assertTrue(r1 is PipelineOutcome.CreatedNew)
-
-        // 同来源、同商户、同金额的第二个订单独立入账。
-        now += 45_000L
-        val r2 = pipeline.processNotification(
-            RawNotificationInput(
-                packageName = "com.lucky.luckyclient",
-                appName = "瑞幸咖啡",
-                notificationKey = "w2",
-                postTime = now,
-                title = "瑞幸咖啡",
-                body = "生椰拿铁订单支付成功，实付18.90元，订单号ORD20261209002"
-            )
-        )
-        assertTrue(r2 is PipelineOutcome.CreatedNew)
-        assertEquals(setOf("ORD20261209001", "ORD20261209002"), store.getAllExpenses().map { it.orderNo }.toSet())
-
-        // 超过 2 分钟但带相同可靠订单号 -> 仍可精确关联第一笔账单
-        now += 90_000L
-        val r3 = pipeline.processNotification(
-            RawNotificationInput(
-                packageName = "cmb.pb",
-                appName = "招商银行",
-                notificationKey = "w3",
-                postTime = now,
-                title = "招商银行",
-                body = "尾号1234储蓄卡消费18.90元，订单号ORD20261209001"
-            )
-        )
-        assertTrue(r3 is PipelineOutcome.MatchedExisting)
-        assertEquals((r1 as PipelineOutcome.CreatedNew).expenseId, (r3 as PipelineOutcome.MatchedExisting).expenseId)
+        repeat(2) {
+            now += 45_000L
+            val result = pipeline.processNotification(RawNotificationInput("shop", "瑞幸", "w$it", now,
+                "瑞幸咖啡", "微信支付成功，实付18.90元，第${it+1}杯"))
+            assertTrue(result is PipelineOutcome.CreatedNew)
+        }
+        assertTrue(store.getAllExpenses().all { it.orderNo.isBlank() })
+        val third = pipeline.processNotification(RawNotificationInput("com.tencent.mm", "微信", "w3", now,
+            "微信支付", "向瑞幸咖啡付款18.90元")) as PipelineOutcome.PendingReview
+        assertEquals(2, third.candidateIds.size)
+        assertEquals(2, store.getAllExpenses().size)
     }
 
     @Test
@@ -298,7 +258,7 @@ class TransactionPipelineTest {
                 notificationKey = "g1",
                 postTime = now,
                 title = "瑞幸咖啡",
-                body = "生椰拿铁订单支付成功，实付18.90元"
+                body = "生椰拿铁订单微信支付成功，实付18.90元"
             )
         ) as PipelineOutcome.CreatedNew
 
@@ -312,7 +272,6 @@ class TransactionPipelineTest {
             categorySecondary = "日用",
             itemSummary = "生椰拿铁",
             fundingAccount = "",
-            orderNo = "",
             note = "报销项",
             occurredAt = 1_700_000_000_000L
         )
@@ -322,7 +281,7 @@ class TransactionPipelineTest {
         ))
         assertTrue(reminder.cancelled.contains(r1.expenseId))
 
-        // 随后微信通知触发合并，用户锁定字段保留，资金账户得到补全。
+        // 随后微信通知金额有冲突，先保留所有原字段。
         now += 5_000L
         val r2 = pipeline.processNotification(
             RawNotificationInput(
@@ -334,7 +293,7 @@ class TransactionPipelineTest {
                 body = "向瑞幸咖啡付款18.90元"
             )
         )
-        assertTrue(r2 is PipelineOutcome.MatchedExisting)
+        assertTrue(r2 is PipelineOutcome.PendingReview)
         val finalExp = store.getExpenseById(r1.expenseId)!!
         assertEquals(1790L, finalExp.amountMinor)
         assertEquals("CNY", finalExp.currency)
@@ -342,7 +301,7 @@ class TransactionPipelineTest {
         assertEquals("报销项", finalExp.note)
         assertEquals("购物", finalExp.categoryPrimary)
         assertEquals("日用", finalExp.categorySecondary)
-        assertEquals("招商银行 *1234", finalExp.fundingAccount)
+        assertEquals("", finalExp.fundingAccount)
     }
 
     @Test
@@ -509,13 +468,13 @@ class TransactionPipelineTest {
             } else {
                 if (failWechat) throw RecognitionException("电梯断网")
                 assertEquals(LedgerTimeFormatters.formatFullDateTime(now - 300_000L), input.getString("event_time"))
-                decision("MERGE", """{"amount":"18.90","payment_method":"微信支付"}""", "c1")
+                decision("MERGE", """{"amount":"18.90","merchant":"瑞幸咖啡","payment_method":"微信支付"}""", "c1")
             }
         }
 
         // 12:30:01 瑞幸通知正常入账
         val r1 = pipeline.processNotification(
-            RawNotificationInput("com.lucky.luckyclient", "瑞幸咖啡", "rt1", now, "瑞幸咖啡", "生椰拿铁订单支付成功，实付18.90元")
+            RawNotificationInput("com.lucky.luckyclient", "瑞幸咖啡", "rt1", now, "瑞幸咖啡", "生椰拿铁订单微信支付成功，实付18.90元")
         ) as PipelineOutcome.CreatedNew
 
         // 12:30:03 微信通知到达但断网失败入队
@@ -541,7 +500,7 @@ class TransactionPipelineTest {
         val pipeline = pipeline(store, { now }) { createExpense(1890L, "瑞幸咖啡") }
 
         pipeline.processNotification(
-            RawNotificationInput("com.lucky.luckyclient", "瑞幸咖啡", "sc1", now, "瑞幸咖啡", "生椰拿铁订单支付成功，实付18.90元")
+            RawNotificationInput("com.lucky.luckyclient", "瑞幸咖啡", "sc1", now, "瑞幸咖啡", "生椰拿铁订单微信支付成功，实付18.90元")
         )
         assertEquals(1, store.getAllExpenses().size)
 
@@ -554,7 +513,6 @@ class TransactionPipelineTest {
             categorySecondary = "饮品",
             itemSummary = " 生椰拿铁 ",
             fundingAccount = "招行卡 *1234",
-            orderNo = "S-001",
             note = "出差早餐",
             occurredAt = now + 5_000L
         )
@@ -565,7 +523,7 @@ class TransactionPipelineTest {
         val expense = store.getExpenseById(screenshotExpenseId)!!
         assertEquals(screenshotEv.itemSummary, expense.itemSummary)
         assertEquals("出差早餐", expense.note)
-        assertEquals("S-001", expense.orderNo)
+        assertEquals("", expense.orderNo)
         assertEquals("招行卡 *1234", expense.paymentMethodDisplay())
     }
 
@@ -625,11 +583,11 @@ class TransactionPipelineTest {
             occurredAt = now, createdAt = now, updatedAt = now, matchWindowExpiresAt = now
         ))
         val manager = ExpenseManager(store, clock = { now })
-        suspend fun edit(method: String, summary: String, order: String? = null) = manager.updateExpense(
+        suspend fun edit(method: String, summary: String) = manager.updateExpense(
             expenseId = id, amountMinor = 1500, merchant = "咖啡店", categoryPrimary = "餐饮",
-            itemSummary = summary, fundingAccount = method, orderNo = order, note = "", occurredAt = now
+            itemSummary = summary, fundingAccount = method, note = "", occurredAt = now
         )!!
-        val cleared = edit("", " 美式 ", " A-001 ")
+        val cleared = edit("", " 美式 ")
         assertEquals("", cleared.fundingAccount)
         assertEquals("", cleared.paymentChannel)
         assertEquals("", cleared.paymentMethodDisplay())
@@ -642,11 +600,11 @@ class TransactionPipelineTest {
         assertEquals("", mergedAfterClear.fundingAccount)
         assertEquals("", mergedAfterClear.paymentChannel)
         assertEquals("", mergedAfterClear.paymentMethodDisplay())
-        val updated = edit(" 招行卡 *1234 ", "", "")
+        val updated = edit(" 招行卡 *1234 ", "")
         assertEquals("招行卡 *1234", updated.fundingAccount)
         assertEquals("", updated.itemSummary)
-        assertEquals("", updated.orderNo)
-        assertEquals(setOf(ExpenseField.FUNDING_ACCOUNT, ExpenseField.ITEM_SUMMARY, ExpenseField.ORDER_NO), updated.userLockedFields)
+        assertEquals("A-001", updated.orderNo)
+        assertEquals(setOf(ExpenseField.FUNDING_ACCOUNT, ExpenseField.ITEM_SUMMARY), updated.userLockedFields)
     }
 
     @Test
@@ -724,10 +682,10 @@ class TransactionPipelineTest {
         val manager = ExpenseManager(store, clock = { now })
 
         val target = pipeline.processNotification(
-            RawNotificationInput("com.lucky.luckyclient", "瑞幸咖啡", "merge1", now, "瑞幸咖啡", "生椰拿铁订单支付成功，实付18.90元")
+            RawNotificationInput("com.lucky.luckyclient", "瑞幸咖啡", "merge1", now, "瑞幸咖啡", "生椰拿铁订单微信支付成功，实付18.90元")
         ) as PipelineOutcome.CreatedNew
         val source = pipeline.processNotification(
-            RawNotificationInput("cmb.pb", "招商银行", "merge2", now + 2_000L, "招商银行", "您尾号1234的储蓄卡在财付通-瑞幸消费18.90元")
+            RawNotificationInput("cmb.pb", "招商银行", "merge2", now + 360_000L, "招商银行", "您尾号1234的储蓄卡在财付通-瑞幸咖啡消费18.90元")
         ) as PipelineOutcome.CreatedNew
 
         val merged = manager.mergeTwoExpenses(sourceExpenseId = source.expenseId, targetExpenseId = target.expenseId)
@@ -772,14 +730,12 @@ class TransactionPipelineTest {
         assertTrue(ok is PipelineOutcome.CreatedNew)
         assertTrue(exactDup is PipelineOutcome.Deduplicated)
 
-        // 3. 收入/收款通知支持自动识别为 INCOME，且不与同金额支出误合并
+        // 3. 收入通知在模型调用前过滤
         val income = pipeline.processNotification(
             RawNotificationInput("com.tencent.mm", "微信", "inc_1", now, "微信支付", "微信支付收款到账100.00元")
         )
-        assertTrue(income is PipelineOutcome.CreatedNew)
-        val incomeRecord = store.getExpenseById((income as PipelineOutcome.CreatedNew).expenseId)
-        assertNotNull(incomeRecord)
-        assertEquals(TransactionType.INCOME, incomeRecord!!.transactionType)
+        assertTrue(income is PipelineOutcome.FilteredOut)
+        assertTrue(store.getAllExpenses().none { it.transactionType == TransactionType.INCOME })
 
         // 同金额 100.00 元支出不会与上面 100.00 元收入误合并
         val sameAmountExpense = pipeline.processNotification(
@@ -854,7 +810,8 @@ class TransactionPipelineTest {
         checkPending("bank", "非立减", "18")
         checkPending("merchant", "同源连买", "20")
         checkPending("bank", "币种", "20", currency = "USD")
-        checkPending("bank", "收支类型", "20", type = "INCOME")
+        reply = decision("MERGE", """{"amount":"20","currency":"JPY","tx_type":"INCOME"}""", "c1")
+        assertTrue(process("bank", "收支类型") is PipelineOutcome.IgnoredNonExpense)
         checkPending("bank", "引用越界", "20", ref = "c999")
         assertEquals(2000L, store.getExpenseById(id)!!.amountMinor)
         val target = store.getExpenseById(id)!!
@@ -995,11 +952,11 @@ class TransactionPipelineTest {
         ) as PipelineOutcome.CreatedNew
         assertEquals(evening, store.getExpenseById(created.expenseId)!!.occurredAt)
 
-        // 2. Day 1 退 50 元 -> 净额 50；30 分钟后延迟银行短信同额退款 -> 去重忽略不双扣
+        // 2. Day 1 退 50 元 -> 净额 50；30 分钟后延迟银行短信同额退款 -> 暂缓核对不双扣
         now = evening + 3600_000L
         reply = decision("REFUND", """{"tx_type":"INCOME","amount":"50.00","merchant":"淘宝店"}""", ref = "c1")
         val ref1 = pipeline.processNotification(
-            RawNotificationInput("com.taobao.taobao", "淘宝", "ref-day1", now, "淘宝退款", "退款50.00元成功")
+            RawNotificationInput("com.taobao.taobao", "淘宝", "ref-day1", now, "淘宝店退款", "退款50.00元成功")
         ) as PipelineOutcome.RefundApplied
         assertFalse(ref1.isFullReversal)
         assertEquals(5000L, store.getExpenseById(created.expenseId)!!.amountMinor)
@@ -1010,16 +967,18 @@ class TransactionPipelineTest {
             RawNotificationInput(SmsTransactionReceiver.SMS_VIRTUAL_PACKAGE, "银行短信", "ref-sms-delay", delayedSmsTime,
                 "95555", "您尾号1234储蓄卡收到退款50.00元", sourceType = EvidenceSourceType.SMS)
         )
-        assertTrue(dupCross is PipelineOutcome.IgnoredNonExpense)
+        assertTrue(dupCross is PipelineOutcome.PendingReview)
         assertEquals(5000L, store.getExpenseById(created.expenseId)!!.amountMinor)
 
-        // 3. 3 天后同 App 合法第 2 笔 50 元部分退款 -> 正常全额冲销（不被同源永久误杀）
+        // 3. 另一笔同额退款需要手动确认后才全额冲销
         val day4 = evening + 3L * 86_400_000L
         now = day4
         val ref2 = pipeline.processNotification(
-            RawNotificationInput("com.taobao.taobao", "淘宝", "ref-day4", day4, "淘宝退款", "第二件商品退款50.00元成功")
-        ) as PipelineOutcome.RefundApplied
-        assertTrue(ref2.isFullReversal)
+            RawNotificationInput("com.taobao.taobao", "淘宝", "ref-day4", day4, "淘宝店退款", "第二件商品退款50.00元成功")
+        ) as PipelineOutcome.PendingReview
+        assertEquals(5000L, store.getExpenseById(created.expenseId)!!.amountMinor)
+        val manager = ExpenseManager(store, clock = { now })
+        assertTrue(manager.resolvePendingMerge(ref2.evidenceId, created.expenseId)!!.isRefunded)
         assertTrue(store.getExpenseById(created.expenseId)!!.isRefunded)
 
         // 4. 退款目标在决策期间被删除 -> 转 PendingReview，不伪造新退款收入

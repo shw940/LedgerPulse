@@ -51,7 +51,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -67,12 +66,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,7 +79,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,7 +105,6 @@ import com.solstice.ledger.core.design.MonthPickerSheet
 import com.solstice.ledger.core.design.MultiEvidenceBadge
 import com.solstice.ledger.core.design.expenseRowSubtitle
 import com.solstice.ledger.core.design.expenseRowTitle
-import com.solstice.ledger.core.design.hideSheetThen
 import com.solstice.ledger.core.design.rememberLedgerHaptics
 import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.core.design.theme.LedgerSemanticColors
@@ -136,12 +133,6 @@ data class RecordedExpenseEvent(
     val amountText: String,
     /** 账单发生时间：首页据此切到该月份，确保新账单可见 */
     val occurredAt: Long
-)
-
-/** 批量导入保存成功后回流到明细首页的事件。 */
-data class BatchImportedEvent(
-    val importedCount: Int,
-    val latestOccurredAt: Long?
 )
 
 private sealed class InlineInboxItem {
@@ -225,7 +216,6 @@ fun HomeScreen(
     selectedMonth: YearMonth,
     onSelectMonth: (YearMonth) -> Unit,
     recordedEvents: Flow<RecordedExpenseEvent>,
-    batchImportedEvents: Flow<BatchImportedEvent>,
     expenses: List<Expense>,
     pendingEvidences: List<TransactionEvidence>,
     failedItems: List<FailedNotificationItem>,
@@ -236,7 +226,8 @@ fun HomeScreen(
     onOpenSearch: () -> Unit,
     onOpenListenerPermission: () -> Unit,
     onOpenMonitoredApps: () -> Unit = {},
-    onMergePending: suspend (evidenceId: Long, targetExpenseId: Long) -> Expense?,
+    onReadSources: suspend (Long) -> List<String>,
+    onMergePending: suspend (evidenceId: Long, target: Expense, amount: Long?) -> Expense?,
     onCreateNewFromPending: suspend (evidenceId: Long) -> Long?,
     onIgnorePending: suspend (evidenceId: Long) -> Unit,
     onRetryFailed: suspend (failedId: Long) -> PipelineOutcome,
@@ -370,23 +361,6 @@ fun HomeScreen(
         }
     }
 
-    // 批量导入回流：切到最新导入月份并轻提示导入笔数
-    LaunchedEffect(batchImportedEvents) {
-        batchImportedEvents.collect { event ->
-            event.latestOccurredAt?.let { ts ->
-                val month = YearMonth.from(LedgerTimeFormatters.toLocalDate(ts))
-                if (latestMonth != month) {
-                    latestOnSelectMonth(month)
-                }
-            }
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(
-                message = "已成功导入 ${event.importedCount} 笔账单",
-                duration = SnackbarDuration.Short
-            )
-        }
-    }
-
     LaunchedEffect(scrollToId, dayEntries, leadingItemCount) {
         val id = scrollToId ?: return@LaunchedEffect
         val idx = dayEntries.indexOfFirst { it is DayEntry.Row && it.expense.id == id }
@@ -407,17 +381,26 @@ fun HomeScreen(
         }
     }
 
-    fun mergePending(evidenceId: Long, targetId: Long, successMessage: String) {
+    fun resolveReview(ev: TransactionEvidence, target: Expense?, amount: Long?, separate: Boolean = false) {
+        pickCandidateForEvidence = null
         scope.launch {
-            busyKey = "pending_$evidenceId"
+            busyKey = "pending_${ev.id}"
             try {
-                val merged = onMergePending(evidenceId, targetId)
-                if (merged != null) {
-                    highlightExpense(targetId, merged.occurredAt)
-                    snackbarHostState.showSnackbar(successMessage)
+                when {
+                    target != null -> {
+                        val updated = onMergePending(ev.id, target, amount)
+                        if (updated == null) snackbarHostState.showSnackbar("原账单已变化，请重新核对")
+                        else {
+                            highlightExpense(target.id, updated.occurredAt)
+                            snackbarHostState.showSnackbar(if (ev.isRefund) "已抵扣原支出" else "已合并到账单")
+                        }
+                    }
+                    separate -> onCreateNewFromPending(ev.id)?.let {
+                        highlightExpense(it, ev.occurredAt)
+                        snackbarHostState.showSnackbar("已另记一笔")
+                    }
+                    else -> onIgnorePending(ev.id)
                 }
-            } catch (e: Exception) {
-                snackbarHostState.showSnackbar("合并失败：${e.message ?: "请检查模型配置"}")
             } finally {
                 busyKey = null
             }
@@ -625,7 +608,7 @@ fun HomeScreen(
                                             is PipelineOutcome.CreatedNew -> "已入账"
                                             is PipelineOutcome.MatchedExisting -> "已自动合并"
                                             is PipelineOutcome.PendingReview -> "需确认归属"
-                                            is PipelineOutcome.IgnoredNonExpense -> "非收支记录，已移除"
+                                            is PipelineOutcome.IgnoredNonExpense -> "无需自动记账，已移除"
                                             is PipelineOutcome.FailedQueued -> "重试失败：${res.errorMessage}"
                                             else -> "已处理"
                                         }
@@ -656,40 +639,9 @@ fun HomeScreen(
                             candidates = candidates,
                             isBusy = busyKey == entry.itemKey,
                             modifier = itemModifier,
-                            onMergeClick = {
-                                when {
-                                    candidates.size == 1 -> {
-                                        mergePending(ev.id, candidates.first().id, "已合并到账单")
-                                    }
-                                    candidates.size > 1 -> {
-                                        pickCandidateForEvidence = ev
-                                    }
-                                }
-                            },
-                            onCreateNew = {
-                                scope.launch {
-                                    busyKey = entry.itemKey
-                                    try {
-                                        val newId = onCreateNewFromPending(ev.id)
-                                        if (newId != null) {
-                                            highlightExpense(newId, ev.occurredAt)
-                                            snackbarHostState.showSnackbar("已转为正式账单")
-                                        }
-                                    } finally {
-                                        busyKey = null
-                                    }
-                                }
-                            },
-                            onIgnore = {
-                                scope.launch {
-                                    busyKey = entry.itemKey
-                                    try {
-                                        onIgnorePending(ev.id)
-                                    } finally {
-                                        busyKey = null
-                                    }
-                                }
-                            }
+                            onMergeClick = { pickCandidateForEvidence = ev },
+                            onCreateNew = { resolveReview(ev, null, null, separate = true) },
+                            onIgnore = { resolveReview(ev, null, null) }
                         )
                     }
                 }
@@ -796,62 +748,16 @@ fun HomeScreen(
         )
     }
 
-    // 多候选账单选择抽屉
-    val targetEv = pickCandidateForEvidence
-    if (targetEv != null) {
-        val candidates = targetEv.candidateExpenseIds.mapNotNull { expenseById[it] }
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        var pendingTarget by remember { mutableStateOf<Expense?>(null) }
-
-        fun dismissCandidatePicker() {
-            val candidate = pendingTarget
-            pendingTarget = null
-            pickCandidateForEvidence = null
-            if (candidate != null) {
-                mergePending(targetEv.id, candidate.id, "已合并到「${expenseRowTitle(candidate)}」")
-            }
-        }
-
-        ModalBottomSheet(
-            sheetState = sheetState,
-            onDismissRequest = ::dismissCandidatePicker
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("选择要合并的账单", style = MaterialTheme.typography.titleMedium)
-                HorizontalDivider()
-                candidates.forEach { cand ->
-                    ListItem(
-                        headlineContent = { Text(expenseRowTitle(cand)) },
-                        supportingContent = {
-                            Text("${cand.categoryDisplay()} · ${LedgerTimeFormatters.formatTimeWithSeconds(cand.occurredAt)}")
-                        },
-                        trailingContent = {
-                            Text(
-                                text = MoneyFormatters.formatSignedAmount(cand.amountMinor, cand.currency, cand.transactionType),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = if (cand.transactionType == TransactionType.INCOME) {
-                                    LedgerSemanticColors.income()
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable {
-                            pendingTarget = cand
-                            scope.hideSheetThen(sheetState, ::dismissCandidatePicker)
-                        }
-                    )
-                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                }
-                Spacer(Modifier.height(16.dp))
-            }
-        }
+    pickCandidateForEvidence?.let { evidence ->
+        PendingReviewSheet(
+            evidence = evidence,
+            expenses = remember(expenses, pendingDeleteIds) { expenses.filterNot { it.id in pendingDeleteIds } },
+            readSources = onReadSources,
+            onDismiss = { pickCandidateForEvidence = null },
+            onMerge = { target, amount -> resolveReview(evidence, target, amount) },
+            onSeparate = { resolveReview(evidence, null, null, separate = true) },
+            onIgnore = { resolveReview(evidence, null, null) }
+        )
     }
 }
 
@@ -1406,7 +1312,9 @@ private fun InlinePendingBanner(
                 val paymentMethod = evidence.paymentMethodDisplay().trim()
                 if (paymentMethod.isNotBlank()) add(paymentMethod)
                 add(LedgerTimeFormatters.formatTime(evidence.occurredAt))
-                if (candidates.size == 1) add("疑似同「${expenseRowTitle(candidates.first())}」")
+                if (evidence.isRefund) add("退款待抵扣")
+                else if (evidence.transactionType == TransactionType.INCOME) add("收入请手动录入")
+                else if (candidates.size == 1) add("疑似同「${expenseRowTitle(candidates.first())}」")
                 else if (candidates.size > 1) add("${candidates.size} 笔相近账单")
             }.joinToString(" · ")
             Text(
@@ -1429,14 +1337,14 @@ private fun InlinePendingBanner(
                     Text("忽略", color = MaterialTheme.colorScheme.onSecondaryContainer)
                 }
                 Spacer(Modifier.width(4.dp))
-                OutlinedButton(
+                if (evidence.transactionType == TransactionType.EXPENSE && candidates.isEmpty()) OutlinedButton(
                     onClick = onCreateNew,
                     enabled = !isBusy,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                 ) {
-                    Text("新建")
+                    Text("另记一笔")
                 }
-                if (candidates.isNotEmpty()) {
+                if (evidence.isRefund || evidence.transactionType == TransactionType.EXPENSE) {
                     Spacer(Modifier.width(6.dp))
                     Button(
                         onClick = onMergeClick,
@@ -1451,7 +1359,11 @@ private fun InlinePendingBanner(
                             )
                             Spacer(Modifier.width(6.dp))
                         }
-                        Text("合并")
+                        Text(when {
+                            evidence.isRefund -> "核对退款"
+                            candidates.any { it.amountMinor != evidence.amountMinor } -> "核对金额"
+                            else -> "核对"
+                        })
                     }
                 }
             }

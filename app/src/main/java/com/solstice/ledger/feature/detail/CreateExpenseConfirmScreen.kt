@@ -73,6 +73,10 @@ fun CreateExpenseConfirmScreen(
         val base = pendingDraft ?: return
         val current = DetailDraft.fromPending(base)
         val next = transform(current)
+        if (base.fromScreenshot && next.type != current.type) {
+            scope.launch { snackbarHostState.showSnackbar("识图仅支持支出，请返回手动录入收入") }
+            return
+        }
         if (next != current) {
             onDraftChange(next.applyToPending(base))
             savedEdit = SavedEdit(current, next)
@@ -177,7 +181,11 @@ fun CreateExpenseConfirmScreen(
             showCurrencyMenu = activeEditor == DetailEditor.CURRENCY,
             onDismissCurrencyMenu = { activeEditor = null },
             onSelectCurrency = { code -> updateDraft { it.copy(currency = code) } },
-            onOpenEditor = { editor -> activeEditor = editor },
+            onOpenEditor = { editor ->
+                if (editor == DetailEditor.TYPE && pendingDraft?.fromScreenshot == true) {
+                    scope.launch { snackbarHostState.showSnackbar("识图仅支持支出，请返回手动录入收入") }
+                } else activeEditor = editor
+            },
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,

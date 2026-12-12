@@ -63,6 +63,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -166,6 +168,8 @@ fun StatsScreen(
     var showTypeMenu by remember { mutableStateOf(false) }
     var showPeriodPicker by remember { mutableStateOf(false) }
 
+    var compareLastYear by remember { mutableStateOf(false) }
+    var showComparison by remember { mutableStateOf(false) }
     var trendMode by remember { mutableStateOf(TrendChartMode.LINE) }
     var selectedBucketIdx by remember { mutableStateOf<Int?>(null) }
     var selectedHeatmapDayIdx by remember { mutableStateOf<Int?>(null) }
@@ -179,18 +183,19 @@ fun StatsScreen(
 
     val activeOffset = selection.offset(periodType, today)
 
-    LaunchedEffect(activeOffset, transactionType, preferredCurrency) {
+    LaunchedEffect(activeOffset, periodType, transactionType, preferredCurrency, compareLastYear) {
         selectedBucketIdx = null
         selectedHeatmapDayIdx = null
         selectedDonutIdx = null
     }
 
-    val summary = remember(expenses, transactionType, periodType, activeOffset, preferredCurrency, today) {
+    val summary = remember(expenses, transactionType, periodType, activeOffset, preferredCurrency, today, compareLastYear) {
         ExpenseAnalytics.compute(
             allExpenses = expenses,
             periodType = periodType,
             offset = activeOffset,
             preferredCurrency = preferredCurrency,
+            compareLastYear = compareLastYear,
             transactionType = transactionType,
             today = today
         )
@@ -515,6 +520,7 @@ fun StatsScreen(
                     }
                     StatsEmptyState(
                         summary = frameSummary,
+                        onChangeComparison = { compareLastYear = it },
                         latestPeriod = latestOffset?.let { ExpenseAnalytics.periodLabel(frame.periodType, it, today) },
                         onAction = {
                             if (latestOffset != null) selectPeriod(latestOffset)
@@ -531,11 +537,11 @@ fun StatsScreen(
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
-                        // 1. 摘要头卡：合计金额 + 单行环比文字 + 3 个并排小指标（日均 / 笔数 / 最大一笔）
+                        // 1. 摘要头卡：合计金额 + 同期区间与差额 + 3 个并排小指标（日均 / 笔数 / 最大一笔）
                         item(key = "hero") {
                             StatsHeroSummaryCard(
+                                onChangeComparison = { compareLastYear = it },
                                 summary = frameSummary,
-                                periodType = frame.periodType,
                                 transactionType = frame.transactionType,
                                 amountColorProvider = heroAmountColorProvider,
                                 onMaxExpenseClick = { id -> onExpenseClick(id) }
@@ -546,6 +552,8 @@ fun StatsScreen(
                         item(key = "trend_section") {
                             Spacer(Modifier.height(16.dp))
                             StatsTrendSection(
+                                showComparison = showComparison,
+                                onShowComparison = { showComparison = it },
                                 summary = frameSummary,
                                 periodType = frame.periodType,
                                 transactionType = frame.transactionType,
@@ -864,6 +872,17 @@ fun StatsScreen(
                                         }
                                     }
                                 }
+                                if (frameSummary.previousOnlyCategories.isNotEmpty()) {
+                                    item(key = "previous_categories") {
+                                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text("仅${frameSummary.comparisonLabel}有记录", style = MaterialTheme.typography.labelLarge)
+                                            frameSummary.previousOnlyCategories.forEach { (name, amount) ->
+                                                Text("$name  ·  ${comparisonText(-amount, frameSummary.currency, frame.transactionType)}",
+                                                    style = MaterialTheme.typography.bodyMedium)
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             RankingDimension.MERCHANT -> {
@@ -1148,6 +1167,7 @@ private fun StatsPeriodControlBar(
 
 @Composable
 private fun StatsEmptyState(
+    onChangeComparison: (Boolean) -> Unit,
     summary: PeriodStatsSummary,
     latestPeriod: String?,
     onAction: () -> Unit
@@ -1189,6 +1209,10 @@ private fun StatsEmptyState(
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(16.dp))
+        if (latestPeriod != null) {
+            PeriodComparison(summary, onChangeComparison)
+            Spacer(Modifier.height(16.dp))
+        }
         FilledTonalButton(onClick = onAction) {
             Icon(
                 imageVector = if (latestPeriod != null) Icons.Rounded.History else Icons.Rounded.Add,
@@ -1230,31 +1254,12 @@ private fun HeroTotalAmountText(
 
 @Composable
 private fun StatsHeroSummaryCard(
+    onChangeComparison: (Boolean) -> Unit,
     summary: PeriodStatsSummary,
-    periodType: StatsPeriodType,
     transactionType: TransactionType,
     amountColorProvider: () -> Color,
     onMaxExpenseClick: (Long) -> Unit
 ) {
-    val prevLabel = when (periodType) {
-        StatsPeriodType.WEEK -> "较上周"
-        StatsPeriodType.MONTH -> "较上月"
-        StatsPeriodType.YEAR -> "较上年"
-    }
-    val deltaText = summary.deltaPercent?.let { pct ->
-        val rounded = abs(pct).roundToInt()
-        when {
-            rounded == 0 -> "$prevLabel 持平"
-            summary.deltaMinor >= 0L -> "$prevLabel ↑${rounded}%"
-            else -> "$prevLabel ↓${rounded}%"
-        }
-    }
-    val deltaColor = if (transactionType == TransactionType.INCOME && summary.deltaMinor > 0L) {
-        LedgerSemanticColors.income()
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -1277,21 +1282,13 @@ private fun StatsHeroSummaryCard(
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (deltaText != null) {
-                        Text(
-                            text = deltaText,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = deltaColor,
-                            textAlign = TextAlign.End,
-                            modifier = Modifier.weight(1f).padding(start = 8.dp)
-                        )
-                    }
                 }
                 HeroTotalAmountText(
                     amountMinor = summary.totalMinor,
                     currency = summary.currency,
                     colorProvider = amountColorProvider
                 )
+                PeriodComparison(summary, onChangeComparison)
             }
 
             HorizontalDivider(
@@ -1394,6 +1391,8 @@ private fun HeroMetricItem(metric: HeroMetric, inline: Boolean) {
 
 @Composable
 private fun StatsTrendSection(
+    showComparison: Boolean,
+    onShowComparison: (Boolean) -> Unit,
     summary: PeriodStatsSummary,
     periodType: StatsPeriodType,
     transactionType: TransactionType,
@@ -1545,13 +1544,16 @@ private fun StatsTrendSection(
                     } else {
                         val activeBucket = selectedBucketIdx?.let { summary.trendBuckets.getOrNull(it) }
                         val avgFormatted = MoneyFormatters.formatAmount(summary.trendAverageMinor, summary.currency)
-                        val calloutTitle = activeBucket?.fullLabel
+                        val previousOnly = mode == TrendChartMode.LINE && showComparison && selectedBucketIdx != null &&
+                            activeBucket == null && selectedBucketIdx in summary.previousTrend.indices
+                        val calloutTitle = if (previousOnly) "本期无对应日期" else activeBucket?.fullLabel
                             ?: if (maxBucket != null && maxBucket.amountMinor > 0L) {
                                 "峰值 ${maxBucket.fullLabel}"
                             } else {
                                 "${avgPrefix}参考"
                             }
                         val calloutValue = when {
+                            previousOnly -> "—"
                             activeBucket != null && activeBucket.amountMinor > 0L ->
                                 "${MoneyFormatters.formatAmount(activeBucket.amountMinor, summary.currency)} · ${activeBucket.expenses.size} 笔"
                             activeBucket != null ->
@@ -1575,8 +1577,29 @@ private fun StatsTrendSection(
                         )
 
                         if (mode == TrendChartMode.LINE) {
+                            val visible = showComparison && summary.previousTrend.isNotEmpty()
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("显示同期线", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                                if (summary.previousTrend.isEmpty()) {
+                                    Text("同期暂无记录", style = MaterialTheme.typography.labelMedium)
+                                }
+                                Switch(checked = visible, onCheckedChange = onShowComparison,
+                                    enabled = summary.previousTrend.isNotEmpty())
+                            }
+                            if (visible) {
+                                val previous = selectedBucketIdx?.let { summary.previousTrend.getOrNull(it) }
+                                val description = when {
+                                    selectedBucketIdx == null -> "虚线 · ${summary.comparisonLabel}    点选图中日期核对差额"
+                                    previous == null -> "同期无对应日期"
+                                    else -> "${previous.fullLabel}  ${MoneyFormatters.formatAmount(previous.amountMinor, summary.currency)}" +
+                                        if (activeBucket == null) "  ·  本期无对应日期"
+                                        else "  ·  " + comparisonText(activeBucket.amountMinor - previous.amountMinor, summary.currency, transactionType)
+                                }
+                                Text(description, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelMedium)
+                            }
                             InteractiveTrendLineChart(
-                                buckets = summary.trendBuckets,
+                                current = summary.trendBuckets,
+                                comparison = if (visible) summary.previousTrend else emptyList(),
                                 selectedIdx = selectedBucketIdx,
                                 averageMinor = summary.trendAverageMinor,
                                 lineColorProvider = accentColorProvider,
@@ -1596,6 +1619,46 @@ private fun StatsTrendSection(
                     }
                 }
             }
+        }
+    }
+}
+
+internal fun comparisonText(delta: Long, currency: String, type: TransactionType): String {
+    if (delta == 0L) return "与同期持平"
+    val prefix = if (delta > 0L) "多" else "少"
+    val verb = if (type == TransactionType.EXPENSE) "花" else "收"
+    return "比同期$prefix$verb ${MoneyFormatters.formatAmount(abs(delta), currency)}"
+}
+
+@Composable
+private fun PeriodComparison(summary: PeriodStatsSummary, onChange: (Boolean) -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (summary.periodType == StatsPeriodType.MONTH) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("上月同期", "去年同期").forEachIndexed { index, label ->
+                    FilterChip(selected = summary.comparisonLabel == label, onClick = { onChange(index == 1) },
+                        label = { Text(label) })
+                }
+            }
+        }
+        Text(summary.comparisonDates, style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (summary.comparableTotalMinor != summary.totalMinor) {
+            Text("截至今天  ${MoneyFormatters.formatAmount(summary.comparableTotalMinor, summary.currency)}",
+                style = MaterialTheme.typography.labelLarge)
+        }
+        val percent = summary.deltaPercent
+        if (percent == null) {
+            Text("同期暂无记录", style = MaterialTheme.typography.bodyMedium)
+        } else {
+            val change = comparisonText(summary.deltaMinor, summary.currency, summary.transactionType)
+            val rate = if (summary.deltaMinor == 0L) "" else {
+                val arrow = if (percent > 0) "↑" else "↓"
+                "  " + arrow + String.format(java.util.Locale.US, "%.1f%%", abs(percent))
+            }
+            Text("${summary.comparisonLabel}  ${MoneyFormatters.formatAmount(summary.previousTotalMinor, summary.currency)}",
+                style = MaterialTheme.typography.labelLarge)
+            Text(change + rate, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
         }
     }
 }

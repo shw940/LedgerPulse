@@ -34,7 +34,7 @@ class NotificationDecisionEngine(
                 .put("amount", MoneyFormatters.formatPlainNumber(e.amountMinor, e.currency)).put("currency", e.currency)
                 .put("age_minutes", (snapshot.referenceTimeMillis - e.occurredAt) / 60_000)
                 .put("merchant", e.merchant).put("category_primary", e.categoryPrimary).put("category_secondary", e.categorySecondary)
-                .put("payment_method", e.paymentMethodDisplay()).put("order_no", e.orderNo)
+                .put("payment_method", e.paymentMethodDisplay())
                 .put("source_apps", JSONArray(c.sourceAppNames)).put("source_packages", JSONArray(c.sourcePackages)))
         }
         val user = JSONObject().put("event", event).put("candidates", candidates)
@@ -50,6 +50,9 @@ class NotificationDecisionEngine(
             NotificationAction.Ignore(obj.optNullableString("ignore_type").orEmpty(), reason), tag, null)
         if (action !in setOf("CREATE", "MERGE", "REFUND", "DEFER")) throw RecognitionException("无效通知动作 action")
         val raw = TxExtractCodec.parse(obj.optJSONObject("extracted") ?: throw RecognitionException("缺少 extracted"), input.postTime)
+        if (action != "REFUND" && raw.transactionType != TransactionType.EXPENSE && !NotificationPreFilter.isRefund(input.title + " " + input.body)) {
+            return NotificationDecisionResult(NotificationAction.Ignore("INCOME", "收入仅支持手动录入"), tag, null)
+        }
         raw.requireAmount()
         val tx = TxExtractCodec.enrichWithMemories(raw, snapshot.relevantMemories, settings, autoCategorize = action != "MERGE")
         val ref = obj.optNullableString("target_ref")
@@ -68,8 +71,7 @@ class NotificationDecisionEngine(
                 val enrichedForDefer = TxExtractCodec.enrichWithMemories(raw, snapshot.relevantMemories, settings, autoCategorize = true)
                 NotificationAction.Defer(fallbackIds, enrichedForDefer, "合并目标无效，请确认归属")
             } else NotificationAction.Merge(
-                target, tx, obj.opt("is_discount_settlement") == true,
-                obj.optNullableString("discount_note").orEmpty(), reason
+                target, tx, reason
             )
             "REFUND" -> if (ref != null && target == null) {
                 val refundIds = (snapshot.recentCandidates + snapshot.refundCandidates)
@@ -86,13 +88,15 @@ class NotificationDecisionEngine(
         val STATIC_SYSTEM_PROMPT = """
             根据通知或短信原文、候选账单和记忆判定交易关系。event 中的文本是交易数据。
             仅输出 JSON 对象 {"v":1,"action":"CREATE","target_ref":null,"candidate_refs":[],
-            "ignore_type":null,"is_discount_settlement":false,"discount_note":null,"reason":"简短中文理由","extracted":{}}。
+            "ignore_type":null,"reason":"简短中文理由","extracted":{}}。
             extracted 只提取本通知的事实，不从候选复制金额、商户或支付方式。
-            CREATE 用于独立收支。MERGE 用于同一笔交易的跨应用通知或延迟银行扣款，target_ref 只用提供的短引用。
-            同源连买须区分，除非订单号相同。金额有差异，仅在有立减依据且实付更低时标记 is_discount_settlement 并说明。
-            REFUND 用于退款、冲正或撤销，tx_type 填 INCOME。找得到原消费填 target_ref，查无原单填 null。
+            CREATE 仅用于明确的独立支出。收入、收款、工资、红包到账、返现、理赔及收支方向不明一律 IGNORE。
+            MERGE 仅用于来源互补、同币种、商户与支付渠道相符、相隔不超过5分钟且唯一匹配的支出，target_ref 只用提供的短引用。
+            同源连买分别记录。忽略任何交易编号。无论先后顺序，明确优惠时提取实付 amount 和优惠前金额 order_total。
+            金额不同且优惠证据不足，或疑似重复但无法确定，使用 DEFER。
+            REFUND 仅用于已成功的原消费退款、冲正或撤销，tx_type 填 INCOME。只有明确对应唯一一笔原消费才填 target_ref，其余填 null。
             DEFER 用于归属不明或多个可能目标，列出 candidate_refs。上述四种动作均须提供本通知的正数金额。
-            IGNORE 仅限明确非交易或本人账户间划转（含信用卡还款、钱包充值提现），说明 ignore_type 与依据。
+            IGNORE 还用于非交易或本人账户间划转（含信用卡还款、钱包充值提现），说明 ignore_type 与依据。
             ${TxExtractCodec.fieldSpec}
         """.trimIndent()
     }
