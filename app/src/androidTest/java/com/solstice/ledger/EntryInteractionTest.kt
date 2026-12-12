@@ -26,30 +26,30 @@ import java.time.YearMonth
 class EntryInteractionTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun fixedExpensesOfferOneAddButtonWithOrWithoutPlans() {
+    @Test fun fixedExpensesLeaveCreationToBottomNavigation() {
         val now = LocalDateTime.of(2026, 12, 12, 9, 0)
         val schedule = mutableStateOf(FixedSchedule())
-        var opened = 0
         compose.setContent {
             LedgerExpressiveTheme {
                 FixedExpenseScreen(schedule.value, now, YearMonth.from(now),
                     expenses = emptyList(), onMonthChange = {}, onReview = {}, onEdit = {},
-                    onAdd = { opened++ }, onExpenseClick = {}, onRestore = {})
+                    onExpenseClick = {}, onRestore = {})
             }
         }
 
         compose.onNodeWithText("月安排", substring = true).assertDoesNotExist()
         compose.onNodeWithText("月度安排").assertDoesNotExist()
         compose.onNodeWithText("添加").assertDoesNotExist()
-        compose.onNodeWithText("添加固定支出").performClick()
+        compose.onNodeWithText("添加固定支出").assertDoesNotExist()
         compose.runOnIdle {
-            assertEquals(1, opened)
             val plan = FixedPlan(1, "月卡", 3000, "CNY", "交通", "", now.toLocalDate().toEpochDay(), RepeatPeriod.MONTHLY)
             schedule.value = FixedSchedule(listOf(plan))
         }
         compose.onNodeWithText("添加固定支出").assertDoesNotExist()
-        compose.onNodeWithText("添加").performClick()
-        compose.runOnIdle { assertEquals(2, opened) }
+        compose.onNodeWithText("添加").assertDoesNotExist()
+        compose.onNodeWithText("全部计划").performClick()
+        compose.onNodeWithText("编辑").assertIsDisplayed()
+        compose.onNodeWithText("添加").assertDoesNotExist()
     }
 
     @Test fun calendarLegendDoesNotOpenAPanelAndDatesRemainSelectable() {
@@ -81,7 +81,7 @@ class EntryInteractionTest {
             LedgerExpressiveTheme {
                 FixedExpenseScreen(schedule.value, now, month.value, emptyList(), onMonthChange = { month.value = it },
                     onReview = { reviewed = it.date.toEpochDay() }, onEdit = { edited = it },
-                    onAdd = {}, onExpenseClick = {}, onRestore = {
+                    onExpenseClick = {}, onRestore = {
                         assertEquals(skipped, it)
                         schedule.value = FixedSchedule(listOf(plan))
                     })

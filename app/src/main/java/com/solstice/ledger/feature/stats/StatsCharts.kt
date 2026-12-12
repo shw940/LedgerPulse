@@ -51,6 +51,7 @@ internal fun trendValue(heights: List<Float>, position: Float): Float {
 internal fun StatsLineChart(summary: PeriodStatsSummary, accent: Color, point: MutableState<Int?>, onOpen: (Int) -> Unit) {
     val buckets = summary.trendBuckets
     if (buckets.isEmpty()) return
+    val hasRecords = summary.expenseCount > 0
     val last = buckets.lastIndex
     val peak = buckets.indices.maxBy { buckets[it].amountMinor }
     var selection by point
@@ -65,9 +66,9 @@ internal fun StatsLineChart(summary: PeriodStatsSummary, accent: Color, point: M
         val max = buckets[peak].amountMinor.coerceAtLeast(1)
         buckets.map { it.amountMinor.toFloat() / max }
     }
-    var previous by remember { mutableStateOf(line) }
-    var target by remember { mutableStateOf(line) }
-    val progress = remember { Animatable(1f) }
+    var previous by remember(hasRecords) { mutableStateOf(line) }
+    var target by remember(hasRecords) { mutableStateOf(line) }
+    val progress = remember(hasRecords) { Animatable(1f) }
     LaunchedEffect(line) {
         if (line != target) {
             previous = target.mapIndexed { i, y ->
@@ -80,36 +81,14 @@ internal fun StatsLineChart(summary: PeriodStatsSummary, accent: Color, point: M
         }
     }
 
-    // 依据标签实测宽度钳制位置，确保点击区域与边缘处的文字一致。
-    Layout(
-        modifier = Modifier.fillMaxWidth(),
-        content = {
-            Box(
-                Modifier.clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = bucket.expenses.isNotEmpty(), onClickLabel = "查看账单") { onOpen(selected) }
-                    .heightIn(min = 48.dp), contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    label, Modifier.background(accent.copy(alpha = .1f), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    color = accent, style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center
-                )
-            }
-        }
-    ) { children, constraints ->
-        val placeable = children.single().measure(constraints.copy(minWidth = 0))
-        val width = constraints.maxWidth
-        val inset = plotInset.roundToPx()
-        val center = inset + (width - 2 * inset) * selected / last
-        val left = (center - placeable.width / 2).coerceIn(0, width - placeable.width)
-        layout(width, placeable.height) { placeable.place(left, 0) }
+    val chart = Modifier.fillMaxWidth().height(102.dp).semantics {
+        contentDescription = "${summary.periodLabel}${summary.transactionType.label}趋势"
+        if (!hasRecords) stateDescription = "0 笔"
     }
-
-    Canvas(
-        Modifier.fillMaxWidth().height(102.dp)
+    val plot = if (hasRecords) {
+        TrendLabel(label, selected, last, accent, bucket.expenses.isNotEmpty()) { onOpen(selected) }
+        chart
             .semantics {
-                contentDescription = "${summary.periodLabel}${summary.transactionType.label}趋势"
                 stateDescription = label
                 progressBarRangeInfo = ProgressBarRangeInfo(selected.toFloat(), 0f..last.toFloat(), last - 1)
                 setProgress { value ->
@@ -132,7 +111,13 @@ internal fun StatsLineChart(summary: PeriodStatsSummary, accent: Color, point: M
                     selection = trendIndex(change.position.x, size.width.toFloat(), plotInset.toPx(), last)
                 }
             }
-    ) {
+    } else {
+        // 保留金额标签的位置，翻到没有账单的周期时坐标轴不跳动。
+        Spacer(Modifier.height(48.dp))
+        chart
+    }
+
+    Canvas(plot) {
         val pad = plotInset.toPx()
         val width = (size.width - pad * 2).coerceAtLeast(1f)
         val bottom = size.height - 10.dp.toPx()
@@ -164,16 +149,54 @@ internal fun StatsLineChart(summary: PeriodStatsSummary, accent: Color, point: M
         path.close()
         drawPath(path, Brush.verticalGradient(listOf(accent.copy(alpha = .2f), accent.copy(alpha = .01f))))
 
-        val focus = point(selected.toFloat() / last)
-        drawLine(
-            accent.copy(alpha = .45f), focus, Offset(focus.x, bottom), 1.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx()))
-        )
-        drawCircle(accent.copy(alpha = .14f), 9.dp.toPx(), focus)
-        drawCircle(colors.surface, 6.dp.toPx(), focus)
-        drawCircle(accent, 4.dp.toPx(), focus)
+        if (hasRecords) {
+            val focus = point(selected.toFloat() / last)
+            drawLine(
+                accent.copy(alpha = .45f), focus, Offset(focus.x, bottom), 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx()))
+            )
+            drawCircle(accent.copy(alpha = .14f), 9.dp.toPx(), focus)
+            drawCircle(colors.surface, 6.dp.toPx(), focus)
+            drawCircle(accent, 4.dp.toPx(), focus)
+        }
     }
     TrendLabels(summary.periodType, buckets)
+}
+
+@Composable
+private fun TrendLabel(
+    label: String,
+    selected: Int,
+    last: Int,
+    accent: Color,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    // 依据标签实测宽度钳制位置，确保点击区域与边缘处的文字一致。
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            Box(
+                Modifier.clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = enabled, onClickLabel = "查看账单", onClick = onClick)
+                    .heightIn(min = 48.dp), contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    label, Modifier.background(accent.copy(alpha = .1f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    color = accent, style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center
+                )
+            }
+        }
+    ) { children, constraints ->
+        val placeable = children.single().measure(constraints.copy(minWidth = 0))
+        val width = constraints.maxWidth
+        val inset = plotInset.roundToPx()
+        val center = inset + (width - 2 * inset) * selected / last
+        val left = (center - placeable.width / 2).coerceIn(0, width - placeable.width)
+        layout(width, placeable.height) { placeable.place(left, 0) }
+    }
 }
 
 @Composable

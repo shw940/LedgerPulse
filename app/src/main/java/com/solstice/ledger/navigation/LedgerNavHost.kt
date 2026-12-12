@@ -146,6 +146,7 @@ internal fun LedgerAppRoot(
     val selectedDate by shellViewModel.selectedDate.collectAsStateWithLifecycle()
     val selectedMonth = YearMonth.from(selectedDate)
     val fixedSchedule by app.fixedExpenses.schedule.collectAsStateWithLifecycle(initialValue = FixedSchedule())
+    var statsType by rememberSaveable { mutableStateOf(TransactionType.EXPENSE) }
     var fixedMonth by rememberSaveable(selectedMonth) { mutableStateOf(selectedMonth) }
     var review by remember { mutableStateOf<DueExpense?>(null) }
     var now by remember { mutableStateOf(LocalDateTime.now().withSecond(0).withNano(0)) }
@@ -230,6 +231,18 @@ internal fun LedgerAppRoot(
         ))
         launchPicker = pick
         navController.navigate(Routes.ENTRY) { launchSingleTop = true }
+    }
+
+    fun addEntry() {
+        when (currentRoute) {
+            Routes.FIXED -> {
+                val start = if (fixedSchedule.plans.isEmpty() || fixedMonth == YearMonth.from(today)) today
+                    else fixedMonth.atDay(minOf(selectedDate.dayOfMonth, fixedMonth.lengthOfMonth()))
+                openEntry(TransactionType.EXPENSE, fixed = true, date = start)
+            }
+            Routes.STATS -> openEntry(statsType)
+            else -> openEntry(TransactionType.EXPENSE)
+        }
     }
 
     LaunchedEffect(navReady, sharedImageUris, openScreenshotCapture) {
@@ -459,11 +472,6 @@ internal fun LedgerAppRoot(
                             },
                             onReview = { review = it },
                             onEdit = { openEntry(TransactionType.EXPENSE, plan = it) },
-                            onAdd = {
-                                val start = if (fixedSchedule.plans.isEmpty() || fixedMonth == YearMonth.from(today)) today
-                                    else fixedMonth.atDay(minOf(selectedDate.dayOfMonth, fixedMonth.lengthOfMonth()))
-                                openEntry(TransactionType.EXPENSE, fixed = true, date = start)
-                            },
                             modifier = topLevelModifier
                         )
                     }
@@ -476,7 +484,8 @@ internal fun LedgerAppRoot(
                             onOpenSettings = openSettings,
                             settingsBadge = settingsBadge,
                             onExpenseClick = { id -> navController.navigate(Routes.detail(id)) },
-                            onAddExpense = { type -> openEntry(type) },
+                            type = statsType,
+                            onTypeChange = { statsType = it },
                             modifier = topLevelModifier
                         )
                     }
@@ -707,7 +716,7 @@ internal fun LedgerAppRoot(
                             label = { Text("固定") }
                         )
                         Button(
-                            onClick = { openEntry(TransactionType.EXPENSE) },
+                            onClick = { addEntry() },
                             modifier = Modifier.height(48.dp),
                             elevation = ButtonDefaults.buttonElevation(defaultElevation = 3.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp)

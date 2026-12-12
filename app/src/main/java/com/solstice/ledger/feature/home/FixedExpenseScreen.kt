@@ -6,8 +6,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,29 +42,19 @@ internal fun FixedExpenseScreen(
     onMonthChange: (YearMonth) -> Unit,
     onReview: (DueExpense) -> Unit,
     onEdit: (FixedPlan) -> Unit,
-    onAdd: () -> Unit,
     onExpenseClick: (Long) -> Unit,
     onRestore: (FixedDecision) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val empty = schedule.plans.isEmpty()
     Column(modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text("固定支出") },
-            actions = {
-                if (!empty) TextButton(onClick = onAdd) {
-                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("添加")
-                }
-            }
-        )
+        TopAppBar(title = { Text("固定支出") })
         Column(
             Modifier.align(Alignment.CenterHorizontally).widthIn(max = 640.dp).fillMaxWidth()
                 .weight(1f).padding(horizontal = 16.dp)
         ) content@{
             if (empty) {
-                EmptyPlans(onAdd)
+                EmptyPlans()
                 return@content
             }
             var manage by rememberSaveable { mutableStateOf(false) }
@@ -88,7 +76,7 @@ internal fun FixedExpenseScreen(
 }
 
 @Composable
-private fun EmptyPlans(onAdd: () -> Unit) {
+private fun EmptyPlans() {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -96,14 +84,8 @@ private fun EmptyPlans(onAdd: () -> Unit) {
         Spacer(Modifier.weight(1f))
         Text("还没有固定支出", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
         Spacer(Modifier.height(8.dp))
-        Text("到期后手动确认，不会自动扣款。", style = MaterialTheme.typography.bodyMedium,
+        Text("点底栏「记一笔」添加固定支出。", style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(24.dp))
-        Button(onClick = onAdd, modifier = Modifier.heightIn(min = 48.dp)) {
-            Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("添加固定支出")
-        }
         Spacer(Modifier.weight(2f))
     }
 }

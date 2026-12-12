@@ -50,13 +50,13 @@ internal fun StatsScreen(
     onSelectMonth: (YearMonth) -> Unit,
     expenses: List<Expense>,
     onExpenseClick: (Long) -> Unit,
-    onAddExpense: (TransactionType) -> Unit,
+    type: TransactionType,
+    onTypeChange: (TransactionType) -> Unit,
     onOpenSettings: () -> Unit,
     settingsBadge: Boolean,
     modifier: Modifier = Modifier
 ) {
     val today = LocalDate.now()
-    var type by rememberSaveable { mutableStateOf(TransactionType.EXPENSE) }
     var overviewPeriod by rememberSaveable { mutableStateOf(StatsPeriodType.MONTH) }
     var currency by rememberSaveable { mutableStateOf("CNY") }
     var showPicker by remember { mutableStateOf(false) }
@@ -137,7 +137,7 @@ internal fun StatsScreen(
     ) {
         StatsHeader(
             summary, category, accent, tint, onBack,
-            onType = { type = it }, onCurrency = { currency = it }, onPeriod = changePeriod,
+            onType = onTypeChange, onCurrency = { currency = it }, onPeriod = changePeriod,
             hasCurrencyMenu = overviewSummary.availableCurrencies.size > 1,
             settingsBadge = settingsBadge, onOpenSettings = onOpenSettings,
             onPick = { showPicker = true }, onSelect = select, offset = offset
@@ -148,47 +148,45 @@ internal fun StatsScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
             contentPadding = PaddingValues(bottom = 26.dp)
         ) {
+            item(key = "trend") {
+                Column(
+                    overviewModifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    StatsTotal(summary)
+                    StatsLineChart(summary, accent, chartPoint) { openBucket = it }
+                }
+                HorizontalDivider(color = scheme.outlineVariant.copy(alpha = .45f))
+            }
             if (summary.expenseCount == 0) {
                 item(key = "empty") {
                     val latest = remember(expenses, type, period, today, category) {
                         if (category == null) ExpenseAnalytics.latestPeriodOffset(expenses, period, type, today) else null
                     }
-                    EmptyPeriod(summary, category, latest, onBack, onAddExpense, select, overviewModifier)
+                    EmptyPeriod(summary, category, latest, select)
                 }
-            } else {
-                item(key = "trend") {
-                    Column(
-                        overviewModifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        StatsTotal(summary)
-                        StatsLineChart(summary, accent, chartPoint) { openBucket = it }
-                    }
-                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = .45f))
+            } else if (category == null) {
+                item(key = "rankHeading") { RankingHeading(summary.categories.size) }
+                items(summary.categories, key = { "category:" + it.primary }) { stat ->
+                    CategoryRankRow(stat, summary, Modifier.animateItem(
+                        fadeInSpec = LedgerMotion.fadeSpec(), fadeOutSpec = LedgerMotion.fadeSpec(90)
+                    )) { focus = stat.primary }
                 }
-                if (category == null) {
-                    item(key = "rankHeading") { RankingHeading(summary.categories.size) }
-                    items(summary.categories, key = { "category:" + it.primary }) { stat ->
-                        CategoryRankRow(stat, summary, Modifier.animateItem(
-                            fadeInSpec = LedgerMotion.fadeSpec(), fadeOutSpec = LedgerMotion.fadeSpec(90)
-                        )) { focus = stat.primary }
-                    }
-                } else if (detail != null) {
-                    item(key = "billHeading") {
-                        BillControls(
-                            detail, type, accent, byTime, selected,
-                            onSort = { byTime = it }, onSelect = { secondary = it }
+            } else if (detail != null) {
+                item(key = "billHeading") {
+                    BillControls(
+                        detail, type, accent, byTime, selected,
+                        onSort = { byTime = it }, onSelect = { secondary = it }
+                    )
+                }
+                items(bills, key = { it.id }) { bill ->
+                    BillRow(
+                        bill, summary.totalMinor, accent,
+                        Modifier.animateItem(
+                            fadeInSpec = LedgerMotion.fadeSpec(), fadeOutSpec = LedgerMotion.fadeSpec(90),
+                            placementSpec = LedgerMotion.enterSpec(STATS_MOTION_MS)
                         )
-                    }
-                    items(bills, key = { it.id }) { bill ->
-                        BillRow(
-                            bill, summary.totalMinor, accent,
-                            Modifier.animateItem(
-                                fadeInSpec = LedgerMotion.fadeSpec(), fadeOutSpec = LedgerMotion.fadeSpec(90),
-                                placementSpec = LedgerMotion.enterSpec(STATS_MOTION_MS)
-                            )
-                        ) { onExpenseClick(bill.id) }
-                    }
+                    ) { onExpenseClick(bill.id) }
                 }
             }
         }
@@ -373,22 +371,21 @@ private fun EmptyPeriod(
     summary: PeriodStatsSummary,
     category: String?,
     latest: Int?,
-    onBack: () -> Unit,
-    onAddExpense: (TransactionType) -> Unit,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier
+    onSelect: (Int) -> Unit
 ) {
     val name = category.orEmpty() + summary.transactionType.label
     Column(
-        modifier.padding(32.dp),
+        modifier = Modifier.fillMaxWidth().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text("该${summary.periodType.label}暂无$name", style = MaterialTheme.typography.titleMedium)
-        when {
-            category != null -> TextButton(onClick = { onBack() }) { Text("返回统计页") }
-            latest != null -> FilledTonalButton(onClick = { onSelect(latest) }) { Text("查看最近一期") }
-            else -> FilledTonalButton(onClick = { onAddExpense(summary.transactionType) }) { Text("记一笔") }
+        Text(
+            "该${summary.periodType.label}暂无$name",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (latest != null) {
+            FilledTonalButton(onClick = { onSelect(latest) }) { Text("查看最近一期") }
         }
     }
 }
