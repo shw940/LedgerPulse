@@ -1,6 +1,5 @@
 package com.solstice.ledger.feature.home
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,13 +15,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.store.DueExpense
 import java.time.LocalDate
@@ -34,25 +34,25 @@ private fun fixedInk() = if (MaterialTheme.colorScheme.surfaceContainer.luminanc
     Color(0xFFFFBC70) else Color(0xFFA55408)
 
 @Composable
-private fun MarkDot(color: Color) {
-    Box(Modifier.size(5.dp).background(color, CircleShape))
-}
-
-@Composable
 internal fun MonthCalendar(
     selected: LocalDate,
     today: LocalDate,
-    recorded: Set<LocalDate>,
-    fixed: Set<LocalDate>,
+    days: Map<LocalDate, CalendarDay>,
     onSelect: (LocalDate) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val dot = colors.onSurfaceVariant.copy(alpha = .68f)
+    val shades = remember(colors.primary, colors.surfaceContainer) {
+        val weights = if (colors.surfaceContainer.luminance() < .5f) {
+            listOf(.16f, .28f, .41f, .94f)
+        } else {
+            listOf(.19f, .34f, .54f, .94f)
+        }
+        weights.map { colors.primary.copy(alpha = it).compositeOver(colors.surfaceContainer) }
+    }
     val month = YearMonth.from(selected)
     val offset = month.atDay(1).dayOfWeek.value - 1
-    val shape = RoundedCornerShape(14.dp)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-        Row(Modifier.padding(vertical = 6.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(vertical = 6.dp)) {
             "一二三四五六日".forEach { weekday ->
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     Text(weekday.toString(), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
@@ -60,69 +60,115 @@ internal fun MonthCalendar(
             }
         }
         repeat((offset + month.lengthOfMonth() + 6) / 7) { week ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.widthIn(max = 480.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 repeat(7) { col ->
                     val number = week * 7 + col + 1 - offset
                     if (number !in 1..month.lengthOfMonth()) {
                         Spacer(Modifier.weight(1f))
                     } else {
                         val date = month.atDay(number)
-                        val chosen = date == selected
-                        val hasBill = date in recorded
-                        val hasPlan = date in fixed
-                        val bg by animateColorAsState(if (chosen) colors.primary else Color.Transparent,
-                            LedgerMotion.fadeSpec(), label = "calendarSelection")
-                        val ink = when {
-                            chosen -> colors.onPrimary
-                            date == today -> colors.primary
-                            else -> colors.onSurface
-                        }
-                        val label = buildString {
-                            append("${date.monthValue}月${number}日")
-                            if (date == today) append("，今天")
-                            if (hasBill) append("，有账单")
-                            if (hasPlan) append("，固定支出")
-                        }
-                        Box(Modifier.weight(1f).semantics { contentDescription = label }
-                            .clip(shape).selectable(chosen, role = Role.Button) { onSelect(date) },
-                            contentAlignment = Alignment.Center) {
-                            Column(
-                                modifier = Modifier.padding(1.dp).widthIn(max = 43.dp).fillMaxWidth().heightIn(min = 43.dp)
-                                    .background(bg, shape)
-                                    .then(if (date == today && !chosen) Modifier.border(1.dp, colors.primary, shape) else Modifier)
-                                    .padding(vertical = 2.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
-                            ) {
-                                Text(number.toString(), style = MaterialTheme.typography.bodyMedium, color = ink,
-                                    fontWeight = if (chosen || date == today) FontWeight.Bold else FontWeight.Medium)
-                                Row(Modifier.height(14.dp), horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    verticalAlignment = Alignment.CenterVertically) {
-                                    if (hasBill) MarkDot(if (chosen) ink else dot)
-                                    if (hasPlan) Icon(Icons.Rounded.Repeat, null, Modifier.size(14.dp),
-                                        tint = if (chosen) ink else fixedInk())
-                                }
-                            }
-                        }
+                        DayCell(
+                            date, date == selected, date == today, days[date] ?: CalendarDay(),
+                            shades, Modifier.weight(1f)
+                        ) { onSelect(date) }
                     }
                 }
             }
         }
-        val showToday = selected != today && month == YearMonth.from(today)
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (showToday && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.15f) {
-                Spacer(Modifier.width(58.dp))
+        CalendarLegend(shades, selected != today && month == YearMonth.from(today)) { onSelect(today) }
+    }
+}
+
+@Composable
+private fun DayCell(
+    date: LocalDate,
+    selected: Boolean,
+    today: Boolean,
+    day: CalendarDay,
+    shades: List<Color>,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(14.dp)
+    val fill = shades.getOrNull(day.heat - 1) ?: Color.Transparent
+    val label = buildString {
+        append("${date.monthValue}月${date.dayOfMonth}日")
+        if (today) append("，今天")
+        if (day.hasBill) append("，有账单")
+        if (day.heat > 0) append("，支出热度${day.heat}级")
+        day.fixed?.let { append("，固定支出${it.label}") }
+    }
+    val outline = when {
+        selected -> Modifier.border(2.5.dp, colors.primary, shape)
+        today -> Modifier.border(1.dp, colors.primary, shape)
+        else -> Modifier
+    }
+    Box(
+        modifier.semantics { contentDescription = label }.clip(RoundedCornerShape(8.dp))
+            .selectable(selected, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(Modifier.padding(1.dp).widthIn(max = 54.dp).fillMaxWidth()) {
+            Box(
+                Modifier.fillMaxWidth().then(outline).padding(3.5.dp).heightIn(min = 39.dp)
+                    .background(fill, RoundedCornerShape(10.dp)).padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    date.dayOfMonth.toString(), style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (selected || today) FontWeight.Bold else FontWeight.Medium,
+                    color = when {
+                        day.heat == shades.size -> colors.onPrimary
+                        day.heat == 0 && (today || selected) -> colors.primary
+                        else -> colors.onSurface
+                    }
+                )
             }
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
-                MarkDot(dot)
-                Text("有账单", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                Spacer(Modifier.width(10.dp))
-                Icon(Icons.Rounded.Repeat, null, Modifier.size(15.dp), tint = fixedInk())
-                Text("固定支出", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+            if (day.fixed != null) {
+                Icon(
+                    Icons.Rounded.Repeat, contentDescription = null,
+                    modifier = Modifier.align(Alignment.TopEnd).size(16.dp)
+                        .background(if (day.heat == 0 && !selected && !today) Color.Transparent else colors.surfaceContainer, CircleShape)
+                        .padding(1.5.dp),
+                    tint = when (day.fixed) {
+                        FixedMark.DUE -> fixedInk()
+                        FixedMark.UPCOMING -> colors.onSurfaceVariant
+                        FixedMark.POSTED -> colors.onSurfaceVariant.copy(alpha = .78f)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CalendarLegend(shades: List<Color>, showToday: Boolean, onToday: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val label = MaterialTheme.typography.labelMedium
+    BoxWithConstraints(Modifier.widthIn(max = 480.dp).fillMaxWidth()) {
+        val center = maxWidth >= 110.dp + 204.dp * LocalDensity.current.fontScale
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (showToday && center) Spacer(Modifier.width(54.dp))
+            FlowRow(
+                modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("支出少", style = label, color = colors.onSurfaceVariant)
+                    shades.forEach { Box(Modifier.size(12.dp).background(it, RoundedCornerShape(3.dp))) }
+                    Text("多", style = label, color = colors.onSurfaceVariant)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Rounded.Repeat, null, Modifier.size(15.dp), tint = fixedInk())
+                    Text("固定支出", style = label, color = colors.onSurfaceVariant)
+                }
             }
             if (showToday) {
-                TextButton(onClick = { onSelect(today) }, modifier = Modifier.widthIn(min = 58.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp)) { Text("今天", style = MaterialTheme.typography.labelMedium) }
+                TextButton(onClick = onToday, modifier = Modifier.widthIn(min = 54.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp)) { Text("今天", style = label) }
             }
         }
     }
@@ -130,9 +176,10 @@ internal fun MonthCalendar(
 
 @Composable
 internal fun FixedExpenseRow(due: DueExpense, now: LocalDateTime, onClick: () -> Unit) {
-    val ink = fixedInk()
+    val ready = due.isDue(now)
+    val ink = if (ready) fixedInk() else MaterialTheme.colorScheme.onSurfaceVariant
     val plan = due.plan
-    val status = if (!due.isDue(now)) "计划" else "待确认"
+    val status = if (ready) "待确认" else "未到期"
     ListItem(
         modifier = Modifier.padding(horizontal = 4.dp).clickable(onClick = onClick),
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -148,7 +195,7 @@ internal fun FixedExpenseRow(due: DueExpense, now: LocalDateTime, onClick: () ->
                     .padding(horizontal = 5.dp, vertical = 1.dp), style = MaterialTheme.typography.labelSmall, color = ink)
             }
         },
-        supportingContent = { Text("${plan.scheduleLabel()} · 未计入支出", style = MaterialTheme.typography.bodySmall) },
+        supportingContent = { Text("${plan.scheduleLabel()} · 未入账", style = MaterialTheme.typography.bodySmall) },
         trailingContent = { Text(MoneyFormatters.formatAmount(plan.amount, plan.currency), color = ink,
             style = MaterialTheme.typography.titleSmall) }
     )

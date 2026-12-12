@@ -12,6 +12,8 @@ import com.solstice.ledger.core.store.FixedDecision
 import com.solstice.ledger.core.store.FixedPlan
 import com.solstice.ledger.core.store.FixedSchedule
 import com.solstice.ledger.core.store.RepeatPeriod
+import com.solstice.ledger.feature.home.CalendarDay
+import com.solstice.ledger.feature.home.FixedMark
 import com.solstice.ledger.feature.home.FixedExpenseScreen
 import com.solstice.ledger.feature.home.MonthCalendar
 import com.solstice.ledger.feature.settings.SettingsHomeScreen
@@ -56,14 +58,25 @@ class EntryInteractionTest {
         val today = LocalDateTime.of(2026, 12, 13, 9, 0).toLocalDate()
         val due = today.minusDays(1)
         val selected = mutableStateOf(today)
+        val days = mapOf(
+            due to CalendarDay(4, true, FixedMark.DUE),
+            today to CalendarDay(2, true, FixedMark.POSTED),
+            today.plusDays(1) to CalendarDay(fixed = FixedMark.UPCOMING)
+        )
         compose.setContent {
             LedgerExpressiveTheme {
-                MonthCalendar(selected.value, today, emptySet(), setOf(due)) { selected.value = it }
+                MonthCalendar(selected.value, today, days) { selected.value = it }
             }
         }
         compose.onNodeWithText("固定支出").assertHasNoClickAction()
-        compose.onNodeWithText("有账单").assertHasNoClickAction()
-        compose.onNodeWithContentDescription("12月12日，固定支出").performClick().assertIsSelected()
+        compose.onNodeWithText("支出少").assertHasNoClickAction()
+        compose.onNodeWithText("有账单").assertDoesNotExist()
+        compose.onNodeWithContentDescription("12月14日，固定支出未到期").assertIsDisplayed()
+        val paid = compose.onNodeWithContentDescription("12月13日，今天，有账单，支出热度2级，固定支出已入账")
+        paid.assertIsSelected()
+        compose.onNodeWithContentDescription("12月12日，有账单，支出热度4级，固定支出待确认")
+            .performClick().assertIsSelected()
+        paid.assertIsNotSelected()
         compose.onNodeWithText("今天").performClick()
         compose.runOnIdle { assertEquals(today, selected.value) }
     }

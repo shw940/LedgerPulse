@@ -260,10 +260,8 @@ fun HomeScreen(
     val dayExpenses = byDay[selectedDate].orEmpty()
     val daySummary = remember(dayExpenses) { summarize(dayExpenses) }
     val pendingFixed = remember(schedule, selectedMonth) { schedule.pending(selectedMonth) }
-    val fixedDates = remember(schedule, monthExpenses, pendingFixed) {
-        pendingFixed.mapTo(mutableSetOf()) { it.date }.apply {
-            monthExpenses.filter { it.id in schedule.posted }.forEach { add(LedgerTimeFormatters.toLocalDate(it.occurredAt)) }
-        }
+    val calendar = remember(byDay, primaryCurrency, schedule.posted, pendingFixed, now) {
+        calendarDays(byDay, primaryCurrency, schedule.posted, pendingFixed, now)
     }
     val dayPlans = pendingFixed.filter { it.date == selectedDate }
     val leadingItemCount = if (inboxItems.isEmpty()) 2 else 3
@@ -455,7 +453,7 @@ fun HomeScreen(
                     MonthSummaryHeader(summary, selectedMonth == currentMonth, monthlyBudgetMinor, isLoading) {
                         showBudgetDialog = true
                     }
-                    MonthCalendar(selectedDate, today, byDay.keys, fixedDates, onSelectDate)
+                    MonthCalendar(selectedDate, today, calendar, onSelectDate)
                 }
             }
 
