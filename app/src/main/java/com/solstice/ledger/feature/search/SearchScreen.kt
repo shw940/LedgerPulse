@@ -87,7 +87,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-private enum class FilterPickerType { CATEGORY, PLATFORM, PAYMENT_METHOD, SORT }
+private enum class FilterPickerType { CATEGORY, PLATFORM, SORT }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -109,10 +109,6 @@ fun SearchScreen(
     val availablePlatforms = remember(expenses) {
         expenses.map { it.purchasePlatform.trim() }.filter { it.isNotBlank() }.distinct().sorted()
     }
-    val availablePaymentMethods = remember(expenses) {
-        expenses.map { it.paymentMethodDisplay().trim() }.filter { it.isNotBlank() }.distinct().sorted()
-    }
-
     val query = filter.query.trim()
     var debouncedQuery by remember(initialFilter) { mutableStateOf(initialFilter.query.trim()) }
     LaunchedEffect(query) {
@@ -205,7 +201,7 @@ fun SearchScreen(
                             ) {
                                 if (filter.query.isEmpty()) {
                                     Text(
-                                        text = "搜索商户、摘要或备注",
+                                        text = "搜索商户、分类或备注",
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -267,14 +263,6 @@ fun SearchScreen(
                         selected = filter.purchasePlatform != null,
                         label = filter.purchasePlatform ?: "购买平台",
                         onClick = { activePicker = FilterPickerType.PLATFORM }
-                    )
-                }
-
-                if (availablePaymentMethods.isNotEmpty()) {
-                    SearchFilterChip(
-                        selected = filter.paymentMethod != null,
-                        label = filter.paymentMethod ?: "支付方式",
-                        onClick = { activePicker = FilterPickerType.PAYMENT_METHOD }
                     )
                 }
 
@@ -433,14 +421,6 @@ fun SearchScreen(
                     selected = filter.purchasePlatform ?: "全部平台",
                     onSelect = { chosen ->
                         select { it.copy(purchasePlatform = if (chosen == "全部平台") null else chosen) }
-                    }
-                )
-                FilterPickerType.PAYMENT_METHOD -> OptionPickerSheet(
-                    title = "筛选支付方式",
-                    options = listOf("全部方式") + availablePaymentMethods,
-                    selected = filter.paymentMethod ?: "全部方式",
-                    onSelect = { chosen ->
-                        select { it.copy(paymentMethod = if (chosen == "全部方式") null else chosen) }
                     }
                 )
                 FilterPickerType.SORT -> OptionPickerSheet(

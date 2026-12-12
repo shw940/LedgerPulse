@@ -30,6 +30,8 @@ data class TxExtract(
     fun requireAmount(): Long = amountMinor ?: throw RecognitionException("缺少有效正数 amount")
 }
 
+enum class CategoryMode { AUTOMATIC, SCREENSHOT, MERGE }
+
 object TxExtractCodec {
     val fieldSpec = """
         transaction / extracted 字段：
@@ -84,7 +86,7 @@ object TxExtractCodec {
         tx: TxExtract,
         memories: List<UserMemory>,
         settings: AiSettings,
-        autoCategorize: Boolean
+        categoryMode: CategoryMode
     ): TxExtract {
         val last4 = tx.cardLast4.takeIf { it.matches(Regex("[0-9]{4}")) } ?: CardLast4Extractor.extract(tx.paymentMethod)
         val account = last4?.let { digits ->
@@ -92,9 +94,16 @@ object TxExtractCodec {
                 ?: settings.allPaymentMethods().find { CardLast4Extractor.extract(it) == digits }
         }
         val result = tx.copy(paymentMethod = account ?: tx.paymentMethod, cardLast4 = last4.orEmpty())
-        if (!autoCategorize) return result
+        if (categoryMode == CategoryMode.MERGE) return result
         val merchant = memories.find { it.type == MemoryType.MERCHANT_ALIAS && it.matchKey == tx.merchant }
             ?.valuePrimary ?: tx.merchant
+        if (categoryMode == CategoryMode.SCREENSHOT) {
+            val category = CategoryTaxonomy.recognizedCategory(
+                tx.categoryPrimaryRaw, tx.categorySecondaryRaw, tx.transactionType
+            )
+            return result.copy(merchant = merchant, categoryPrimaryRaw = category?.first.orEmpty(),
+                categorySecondaryRaw = category?.second.orEmpty())
+        }
         val preference = memories.find { it.type == MemoryType.MERCHANT_CATEGORY && it.matchKey == merchant }
         val (primary, secondary) = CategoryTaxonomy.normalize(
             tx.categoryPrimaryRaw.ifBlank { preference?.valuePrimary.orEmpty() },

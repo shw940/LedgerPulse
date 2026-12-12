@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,8 +32,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.CallMerge
 import androidx.compose.material.icons.automirrored.rounded.Notes
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.CurrencyExchange
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -47,8 +43,6 @@ import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -99,7 +93,6 @@ import com.solstice.ledger.core.model.ExpenseField
 import com.solstice.ledger.core.model.ExpenseItem
 import com.solstice.ledger.core.model.LedgerTimeFormatters
 import com.solstice.ledger.core.model.MoneyFormatters
-import com.solstice.ledger.core.model.PaymentOptionDefaults
 import com.solstice.ledger.core.model.TransactionType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -108,7 +101,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** 详情和确认页共用的字段入口及其显示值。 */
+/** 详情页可见的字段及其显示值。 */
 internal enum class DetailEditor(val valueIn: (DetailDraft) -> Any?) {
     AMOUNT(DetailDraft::amountMinor),
     CURRENCY(DetailDraft::currency),
@@ -116,8 +109,6 @@ internal enum class DetailEditor(val valueIn: (DetailDraft) -> Any?) {
     CATEGORY(DetailDraft::categoryLabel),
     DATE_TIME(DetailDraft::occurredAt),
     MERCHANT(DetailDraft::merchant),
-    SUMMARY(DetailDraft::itemSummary),
-    METHOD(DetailDraft::paymentMethod),
     NOTE(DetailDraft::note)
 }
 
@@ -137,9 +128,7 @@ internal data class DetailDraft(
     val merchant: String,
     val categoryPrimary: String,
     val categorySecondary: String,
-    val itemSummary: String,
     val legacyItems: List<ExpenseItem> = emptyList(),
-    val paymentMethod: String,
     val note: String,
     val occurredAt: Long
 ) {
@@ -154,9 +143,7 @@ internal data class DetailDraft(
             merchant = expense.merchant,
             categoryPrimary = expense.categoryPrimary,
             categorySecondary = expense.categorySecondary,
-            itemSummary = expense.itemSummary,
             legacyItems = expense.legacyItems,
-            paymentMethod = expense.paymentMethodDisplay(),
             note = expense.note,
             occurredAt = expense.occurredAt
         )
@@ -190,9 +177,6 @@ private fun currencyDisplay(code: String): String {
 fun ExpenseDetailScreen(
     expense: Expense?,
     otherExpenses: List<Expense>,
-    customPaymentMethods: List<String>,
-    onAddCustomPaymentMethod: (String) -> Unit,
-    onRemoveCustomPaymentMethod: (String) -> Unit,
     onBack: () -> Unit,
     onSave: suspend (
         transactionType: TransactionType,
@@ -201,8 +185,6 @@ fun ExpenseDetailScreen(
         merchant: String,
         categoryPrimary: String,
         categorySecondary: String,
-        itemSummary: String,
-        paymentMethod: String,
         note: String,
         occurredAt: Long
     ) -> Unit,
@@ -222,7 +204,6 @@ fun ExpenseDetailScreen(
 
     var savedEdit by remember(expense?.id) { mutableStateOf<SavedEdit?>(null) }
     var activeEditor by remember { mutableStateOf<DetailEditor?>(null) }
-    var followUpEditor by remember { mutableStateOf<DetailEditor?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showMergeSheet by remember { mutableStateOf(false) }
@@ -244,8 +225,6 @@ fun ExpenseDetailScreen(
                     next.merchant,
                     next.categoryPrimary,
                     next.categorySecondary,
-                    next.itemSummary,
-                    next.paymentMethod,
                     next.note,
                     next.occurredAt
                 )
@@ -361,16 +340,8 @@ fun ExpenseDetailScreen(
             activeEditor = activeEditor,
             editingDraft = editingDraft,
             locked = expense.userLockedFields,
-            customPaymentMethods = customPaymentMethods,
-            onAddCustomPaymentMethod = onAddCustomPaymentMethod,
-            onRemoveCustomPaymentMethod = onRemoveCustomPaymentMethod,
             onCommit = ::commit,
-            onDismiss = { activeEditor = null },
-            onFollowUpEditor = { followUpEditor = it },
-            consumeFollowUpOnTypeDismiss = {
-                activeEditor = followUpEditor
-                followUpEditor = null
-            }
+            onDismiss = { activeEditor = null }
         )
     }
 
@@ -422,7 +393,6 @@ fun ExpenseDetailScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DetailContentList(
     current: DetailDraft,
@@ -450,17 +420,6 @@ internal fun DetailContentList(
         }
 
     val hasLegacyItems = current.legacyItems.isNotEmpty()
-    val filledExtras = buildList {
-        if (!hasLegacyItems && current.itemSummary.isNotBlank()) add(DetailEditor.SUMMARY)
-        if (current.paymentMethod.isNotBlank()) add(DetailEditor.METHOD)
-        if (current.note.isNotBlank()) add(DetailEditor.NOTE)
-    }
-    val missingExtras = buildList {
-        if (!hasLegacyItems && current.itemSummary.isBlank()) add(DetailEditor.SUMMARY to "摘要")
-        if (current.paymentMethod.isBlank()) add(DetailEditor.METHOD to "支付方式")
-        if (current.note.isBlank()) add(DetailEditor.NOTE to "备注")
-    }
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
@@ -532,71 +491,16 @@ internal fun DetailContentList(
                         )
                     }
                 }
-            }
-        }
-
-        // 分组 3：补充信息（有则显、无则轻）
-        item(key = "extra") {
-            DetailGroup(title = "补充信息") {
-                filledExtras.forEachIndexed { idx, editor ->
-                    if (idx > 0) GroupDivider()
-                    when (editor) {
-                        DetailEditor.SUMMARY -> DetailFieldRow(
-                            icon = Icons.Rounded.ShoppingBag,
-                            label = "摘要",
-                            modifier = highlight(DetailEditor.SUMMARY),
-                            value = current.itemSummary,
-                            locked = ExpenseField.ITEM_SUMMARY in locked,
-                            onClick = { onOpenEditor(DetailEditor.SUMMARY) }
-                        )
-                        DetailEditor.METHOD -> DetailFieldRow(
-                            icon = Icons.Rounded.AccountBalanceWallet,
-                            label = "支付方式",
-                            modifier = highlight(DetailEditor.METHOD),
-                            value = current.paymentMethod,
-                            locked = ExpenseField.FUNDING_ACCOUNT in locked,
-                            onClick = { onOpenEditor(DetailEditor.METHOD) }
-                        )
-                        DetailEditor.NOTE -> DetailFieldRow(
-                            icon = Icons.AutoMirrored.Rounded.Notes,
-                            label = "备注",
-                            modifier = highlight(DetailEditor.NOTE),
-                            value = current.note,
-                            maxLines = Int.MAX_VALUE,
-                            locked = ExpenseField.NOTE in locked,
-                            onClick = { onOpenEditor(DetailEditor.NOTE) }
-                        )
-                        else -> Unit
-                    }
-                }
-
-                if (missingExtras.isNotEmpty()) {
-                    if (filledExtras.isNotEmpty()) GroupDivider()
-                    FlowRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        missingExtras.forEach { (editor, label) ->
-                            AssistChip(
-                                onClick = { onOpenEditor(editor) },
-                                modifier = Modifier
-                                    .clip(AssistChipDefaults.shape)
-                                    .then(highlight(editor)),
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(AssistChipDefaults.IconSize)
-                                    )
-                                },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-                }
+                GroupDivider()
+                DetailFieldRow(
+                    icon = Icons.AutoMirrored.Rounded.Notes,
+                    label = "备注",
+                    modifier = highlight(DetailEditor.NOTE),
+                    value = current.note,
+                    maxLines = Int.MAX_VALUE,
+                    locked = ExpenseField.NOTE in locked,
+                    onClick = { onOpenEditor(DetailEditor.NOTE) }
+                )
             }
         }
 
@@ -619,13 +523,8 @@ internal fun DetailFieldEditorSheets(
     activeEditor: DetailEditor?,
     editingDraft: DetailDraft,
     locked: Set<ExpenseField>,
-    customPaymentMethods: List<String>,
-    onAddCustomPaymentMethod: (String) -> Unit,
-    onRemoveCustomPaymentMethod: (String) -> Unit,
     onCommit: ((DetailDraft) -> DetailDraft) -> Unit,
-    onDismiss: () -> Unit,
-    onFollowUpEditor: (DetailEditor) -> Unit,
-    consumeFollowUpOnTypeDismiss: () -> Unit
+    onDismiss: () -> Unit
 ) {
     when (activeEditor) {
         DetailEditor.AMOUNT -> AmountEditSheet(
@@ -635,31 +534,31 @@ internal fun DetailFieldEditorSheets(
             onDismiss = onDismiss
         )
 
-        DetailEditor.TYPE -> SingleChoiceSheet(
-            title = "类型",
-            options = TransactionType.entries.map { it.label },
-            selected = editingDraft.type.label,
-            onSelect = { label ->
-                val newType = TransactionType.entries.first { it.label == label }
-                if (newType != editingDraft.type) {
-                    val categoryStillValid =
-                        editingDraft.categoryPrimary in CategoryTaxonomy.categoriesFor(newType)
-                    onCommit {
-                        if (categoryStillValid) {
-                            it.copy(type = newType)
-                        } else {
-                            it.copy(
-                                type = newType,
-                                categoryPrimary = CategoryTaxonomy.defaultCategory(newType),
-                                categorySecondary = ""
-                            )
-                        }
-                    }
-                    if (!categoryStillValid) onFollowUpEditor(DetailEditor.CATEGORY)
-                }
-            },
-            onDismiss = consumeFollowUpOnTypeDismiss
-        )
+        DetailEditor.TYPE -> {
+            // 新类型和分类一起提交，取消选分类时保留原账单。
+            var pendingType by remember { mutableStateOf<TransactionType?>(null) }
+            val next = pendingType
+            if (next == null) {
+                SingleChoiceSheet(
+                    title = "类型",
+                    options = TransactionType.entries.map { it.label },
+                    selected = editingDraft.type.label,
+                    onSelect = { label ->
+                        val type = TransactionType.entries.first { it.label == label }
+                        if (type == editingDraft.type) onDismiss() else pendingType = type
+                    },
+                    onDismiss = onDismiss
+                )
+            } else {
+                CategoryPickerSheet(
+                    type = next,
+                    initialPrimary = "",
+                    initialSecondary = "",
+                    onCommit = { p, s -> onCommit { it.copy(type = next, categoryPrimary = p, categorySecondary = s) } },
+                    onDismiss = onDismiss
+                )
+            }
+        }
 
         DetailEditor.CATEGORY -> CategoryPickerSheet(
             type = editingDraft.type,
@@ -688,28 +587,6 @@ internal fun DetailFieldEditorSheets(
                 onDismiss = onDismiss
             )
         }
-
-        DetailEditor.SUMMARY -> TextEditSheet(
-            title = "摘要",
-            initialValue = editingDraft.itemSummary,
-            placeholder = "简短说明买了什么或用途，如：生椰拿铁",
-            singleLine = true,
-            onConfirm = { text -> onCommit { it.copy(itemSummary = text) } },
-            onDismiss = onDismiss
-        )
-
-        DetailEditor.METHOD -> OptionLibraryBottomSheet(
-            title = "支付方式",
-            subtitle = "可选，按实际扣款账户选择，如招行尾号1234",
-            defaultOptions = PaymentOptionDefaults.defaultPaymentMethods,
-            customOptions = customPaymentMethods,
-            selectedValue = editingDraft.paymentMethod,
-            inputPlaceholder = "添加方式，如：招行尾号1234",
-            onSelect = { chosen -> onCommit { it.copy(paymentMethod = chosen) } },
-            onAddCustom = onAddCustomPaymentMethod,
-            onRemoveCustom = onRemoveCustomPaymentMethod,
-            onDismiss = onDismiss
-        )
 
         DetailEditor.NOTE -> TextEditSheet(
             title = "备注",

@@ -51,17 +51,20 @@ internal data class CaptureEntryUiState(
         else -> LedgerCalculator.evaluateToMinor(expression)
     }
 
-    fun switchType(type: TransactionType, category: QuickCategory): CaptureEntryUiState {
+    val hasCategory: Boolean get() = CategoryTaxonomy.isValidSelection(
+        draft.transactionType, draft.categoryPrimary, draft.categorySecondary
+    )
+
+    fun switchType(type: TransactionType): CaptureEntryUiState {
         if (editingPlan != null || draft.fromScreenshot || type == draft.transactionType) return this
         return copy(
-            draft = draft.copy(transactionType = type, categoryPrimary = category.primary,
-                categorySecondary = category.secondary),
+            draft = draft.copy(transactionType = type, categoryPrimary = "", categorySecondary = ""),
             period = null, bannerState = null
         )
     }
 
     fun toPlan(today: LocalDate): FixedPlan {
-        require(draft.transactionType == TransactionType.EXPENSE && !draft.fromScreenshot)
+        require(draft.transactionType == TransactionType.EXPENSE && !draft.fromScreenshot && hasCategory)
         val start = Instant.ofEpochMilli(draft.occurredAt).atZone(ZoneId.systemDefault())
         val day = start.toLocalDate().toEpochDay()
         return FixedPlan(
@@ -75,11 +78,10 @@ internal data class CaptureEntryUiState(
 
     companion object {
         fun newEntry(
-            type: TransactionType, category: QuickCategory, occurredAt: Long = System.currentTimeMillis(),
+            type: TransactionType, occurredAt: Long = System.currentTimeMillis(),
             fixed: Boolean = false
         ) = CaptureEntryUiState(
-            draft = PendingExpenseDraft(type, 0, "CNY", categoryPrimary = category.primary,
-                categorySecondary = category.secondary, occurredAt = occurredAt),
+            draft = PendingExpenseDraft(type, 0, "CNY", categoryPrimary = "", occurredAt = occurredAt),
             period = RepeatPeriod.MONTHLY.takeIf { fixed && type == TransactionType.EXPENSE }
         )
 
@@ -101,7 +103,7 @@ internal class CaptureDraftViewModel private constructor(
     private val recognizeScreenshots: suspend (List<ImagePayload>) -> ExtractedTransaction
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(
-        CaptureEntryUiState.newEntry(TransactionType.EXPENSE, QuickCategory("餐饮"))
+        CaptureEntryUiState.newEntry(TransactionType.EXPENSE)
     )
     val uiState: StateFlow<CaptureEntryUiState> = mutableState.asStateFlow()
     private var recognitionJob: Job? = null
@@ -143,16 +145,13 @@ internal class CaptureDraftViewModel private constructor(
                     return@launch
                 }
 
-                val (primary, secondary) = CategoryTaxonomy.normalize(
-                    extracted.categoryPrimary, extracted.categorySecondary, type = extracted.transactionType
-                )
                 val draft = PendingExpenseDraft(
                     transactionType = extracted.transactionType,
                     amountMinor = extracted.amountMinor,
                     currency = extracted.currency.ifBlank { "CNY" }.uppercase(),
                     merchant = extracted.merchant.trim(),
-                    categoryPrimary = primary,
-                    categorySecondary = secondary,
+                    categoryPrimary = extracted.categoryPrimary,
+                    categorySecondary = extracted.categorySecondary,
                     itemSummary = extracted.itemSummary.trim(),
                     fundingAccount = extracted.fundingAccount.trim(),
                     note = extracted.note.trim(),

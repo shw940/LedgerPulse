@@ -59,7 +59,7 @@ class ExpenseAiAssistImpl(
         if (raw.transactionType != TransactionType.EXPENSE) {
             return ExtractedTransaction(false, ignoreReason = "收入请手动录入", recognizerTag = tag)
         }
-        val tx = TxExtractCodec.enrichWithMemories(raw, memories, settings, autoCategorize = true)
+        val tx = TxExtractCodec.enrichWithMemories(raw, memories, settings, CategoryMode.SCREENSHOT)
         return ExtractedTransaction(
             isExpense = true, transactionType = tx.transactionType, amountMinor = tx.requireAmount(),
             currency = tx.currency, merchant = tx.merchant, categoryPrimary = tx.categoryPrimaryRaw,

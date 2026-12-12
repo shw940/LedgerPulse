@@ -16,9 +16,6 @@ data class ExpenseSearchFilter(
     val transactionType: TransactionType? = null,
     val categoryPrimary: String? = null,
     val purchasePlatform: String? = null,
-    val paymentMethod: String? = null,
-    val paymentChannel: String? = null,
-    val fundingAccount: String? = null,
     val onlyCurrentMonth: Boolean = false,
     val sortOrder: ExpenseSortOrder = ExpenseSortOrder.TIME_DESC
 ) {
@@ -27,9 +24,6 @@ data class ExpenseSearchFilter(
             transactionType != null ||
             categoryPrimary != null ||
             purchasePlatform != null ||
-            paymentMethod != null ||
-            paymentChannel != null ||
-            fundingAccount != null ||
             onlyCurrentMonth ||
             sortOrder != ExpenseSortOrder.TIME_DESC
 }
@@ -42,8 +36,8 @@ data class ExpenseSearchResult(
 
 /**
  * 账单搜索与多维筛选引擎：
- * - 关键词同时匹配商户名、一/二级分类、摘要、历史商品名与购买平台、支付渠道、资金账户、备注；
- * - 支持全历史或仅本月范围，以及分类/渠道/账户交叉筛选与时间/金额排序。
+ * - 关键词同时匹配商户名、一/二级分类、历史商品名、购买平台、备注；
+ * - 支持全历史或仅本月范围，以及分类和购买平台交叉筛选与时间/金额排序。
  */
 object ExpenseSearchEngine {
 
@@ -60,20 +54,15 @@ object ExpenseSearchEngine {
             if (filter.onlyCurrentMonth && exp.occurredAt !in monthStart until monthEnd) return@filter false
             if (filter.categoryPrimary != null && exp.categoryPrimary != filter.categoryPrimary) return@filter false
             if (filter.purchasePlatform != null && exp.purchasePlatform != filter.purchasePlatform) return@filter false
-            if (filter.paymentMethod != null && exp.paymentMethodDisplay() != filter.paymentMethod) return@filter false
-            if (filter.paymentChannel != null && exp.paymentChannel != filter.paymentChannel) return@filter false
-            if (filter.fundingAccount != null && exp.fundingAccount != filter.fundingAccount) return@filter false
 
             if (q.isNotBlank()) {
                 val hitsMerchant = exp.merchant.contains(q, ignoreCase = true)
                 val hitsCategory = exp.categoryPrimary.contains(q, ignoreCase = true) ||
                     exp.categorySecondary.contains(q, ignoreCase = true)
-                val hitsItem = exp.searchableItemTexts().any { it.contains(q, ignoreCase = true) }
+                val hitsItem = exp.legacyItems.any { it.name.contains(q, ignoreCase = true) }
                 val hitsPlatform = exp.purchasePlatform.contains(q, ignoreCase = true)
-                val hitsChannel = exp.paymentChannel.contains(q, ignoreCase = true)
-                val hitsAccount = exp.fundingAccount.contains(q, ignoreCase = true)
                 val hitsNote = exp.note.contains(q, ignoreCase = true)
-                if (!(hitsMerchant || hitsCategory || hitsItem || hitsPlatform || hitsChannel || hitsAccount || hitsNote)) {
+                if (!(hitsMerchant || hitsCategory || hitsItem || hitsPlatform || hitsNote)) {
                     return@filter false
                 }
             }

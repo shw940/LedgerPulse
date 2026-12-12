@@ -1,6 +1,8 @@
 package com.solstice.ledger
 
+import com.solstice.ledger.core.design.expenseRowSubtitle
 import com.solstice.ledger.core.model.CategoryTaxonomy
+import com.solstice.ledger.core.model.LedgerTimeFormatters
 import com.solstice.ledger.core.model.Expense
 import com.solstice.ledger.core.model.TransactionType
 import com.solstice.ledger.core.store.toDomain
@@ -143,7 +145,7 @@ class ExpenseAnalyticsAndSearchTest {
     }
 
     @Test
-    fun `search engine filters across items, merchant, notes, category, channel, account and sorts by amount`() {
+    fun `search matches visible fields and legacy products but excludes payment and hidden summary`() {
         val currentMonth = YearMonth.of(2026, 12)
         val expenses = listOf(
             expenseAt(
@@ -165,21 +167,19 @@ class ExpenseAnalyticsAndSearchTest {
             ).toDomain()
         )
 
-        // 新摘要、旧 JSON 中的第二/三件商品、旧购买平台与旧支付通道均可检索。
-        val byItem = ExpenseSearchEngine.search(
-            expenses,
-            ExpenseSearchFilter(query = "生椰拿铁"),
-            currentMonth = currentMonth
-        )
-        assertEquals(listOf(1L), byItem.expenses.map { it.id })
-
+        for (query in listOf("生椰拿铁", "招牌双人套餐", "微信支付", "支付宝", "花呗", "8899")) {
+            assertTrue(query, ExpenseSearchEngine.search(expenses, ExpenseSearchFilter(query = query)).expenses.isEmpty())
+        }
+        for (query in listOf("瑞幸", "瑞幸咖啡")) {
+            val found = ExpenseSearchEngine.search(expenses, ExpenseSearchFilter(query = query))
+            assertEquals(listOf(1L), found.expenses.map { it.id })
+        }
+        assertEquals(listOf(1L, 3L), ExpenseSearchEngine.search(expenses, ExpenseSearchFilter(query = "饮品"))
+            .expenses.map { it.id })
         for (query in listOf("司康", "早餐券", "小程序")) {
             val found = ExpenseSearchEngine.search(expenses, ExpenseSearchFilter(query = query))
             assertEquals(listOf(3L), found.expenses.map { it.id })
         }
-        val channelHits = ExpenseSearchEngine.search(expenses, ExpenseSearchFilter(query = "微信支付"))
-        assertEquals(setOf(1L, 3L), channelHits.expenses.map { it.id }.toSet())
-
         // 按备注搜索
         val byNote = ExpenseSearchEngine.search(
             expenses,
@@ -198,13 +198,9 @@ class ExpenseAnalyticsAndSearchTest {
         assertEquals(mapOf("CNY" to 5378L), monthDesc.expenseTotalByCurrency)
         assertTrue(monthDesc.incomeTotalByCurrency.isEmpty())
 
-        // 按支付渠道 + 资金账户交叉筛选
-        val byChannelAndAccount = ExpenseSearchEngine.search(
-            expenses,
-            ExpenseSearchFilter(paymentChannel = "微信支付", fundingAccount = "工商银行 *8899"),
-            currentMonth = currentMonth
-        )
-        assertEquals(listOf(3L), byChannelAndAccount.expenses.map { it.id })
+        val bill = expenses.first()
+        assertEquals(LedgerTimeFormatters.formatTime(bill.occurredAt), expenseRowSubtitle(bill))
+        assertEquals(LedgerTimeFormatters.formatDateTime(bill.occurredAt), expenseRowSubtitle(bill, withDate = true))
     }
 
     @Test

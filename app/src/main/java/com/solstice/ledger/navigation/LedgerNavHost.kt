@@ -22,7 +22,6 @@ import com.solstice.ledger.feature.home.FixedExpenseScreen
 import com.solstice.ledger.core.store.FixedPlan
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.GridView
-import com.solstice.ledger.feature.entry.quickCategories
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -69,7 +68,7 @@ import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.core.model.AppUpdateUiState
 import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.model.TransactionType
-import com.solstice.ledger.core.store.SettingsRepository
+import com.solstice.ledger.core.model.MemoryType
 import com.solstice.ledger.feature.detail.ExpenseDetailScreen
 import com.solstice.ledger.feature.entry.CaptureDraftViewModel
 import com.solstice.ledger.feature.home.HomeScreen
@@ -171,8 +170,6 @@ internal fun LedgerAppRoot(
         factory = CaptureDraftViewModel.factory(context.applicationContext, app.expenseAiAssist::extractFromScreenshots)
     )
     var launchPicker by rememberSaveable { mutableStateOf(false) }
-    val customOptions = remember(app.settingsRepository) { CustomOptionCallbacks(app.settingsRepository) }
-
 
     val settings by app.settingsRepository.settings.collectAsStateWithLifecycle()
     val updateState by app.updateManager.state.collectAsStateWithLifecycle()
@@ -182,6 +179,7 @@ internal fun LedgerAppRoot(
         .collectAsStateWithLifecycle(initialValue = null)
     val memories by remember { app.store.observeMemories() }
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val visibleMemories = remember(memories) { memories.filterNot { it.type == MemoryType.OWN_CARD_LAST4 } }
     val pendingEvidences by remember { app.store.observePendingEvidences() }
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val failedItems by remember { app.store.observeFailedNotifications() }
@@ -226,8 +224,7 @@ internal fun LedgerAppRoot(
         } else null
         val millis = entryDate?.atTime(LocalTime.now())?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
         capture.start(if (plan != null) CaptureEntryUiState.edit(plan) else CaptureEntryUiState.newEntry(
-            type, quickCategories(type, expenses, settings.pinnedCategories).first(),
-            millis ?: System.currentTimeMillis(), fixed
+            type, millis ?: System.currentTimeMillis(), fixed
         ))
         launchPicker = pick
         navController.navigate(Routes.ENTRY) { launchSingleTop = true }
@@ -506,7 +503,7 @@ internal fun LedgerAppRoot(
                             onOpenFixed = { navController.popBackStack(Routes.HOME, false); openTab(Routes.FIXED) },
                             settings = settings,
                             permissionStatus = permissionStatus,
-                            memoryCount = memories.size,
+                            memoryCount = visibleMemories.size,
                             updateState = updateState,
                             badgeRelease = badgeRelease,
                             onOpenPermissionSheet = { showPermissionSheet = true },
@@ -575,7 +572,8 @@ internal fun LedgerAppRoot(
 
                     composable(Routes.SETTINGS_MEMORY) {
                         MemorySettingsScreen(
-                            memories = memories,
+                            memories = visibleMemories,
+                            canClearMemories = memories.isNotEmpty(),
                             onDeleteMemory = { id -> scope.launch { app.store.deleteMemory(id) } },
                             onClearMemories = {
                                 scope.launch {
@@ -640,11 +638,8 @@ internal fun LedgerAppRoot(
                         ExpenseDetailScreen(
                             expense = expense,
                             otherExpenses = expenses,
-                            customPaymentMethods = settings.customPaymentMethods,
-                            onAddCustomPaymentMethod = customOptions::addPaymentMethod,
-                            onRemoveCustomPaymentMethod = customOptions::removePaymentMethod,
                             onBack = { navController.popBackStack() },
-                            onSave = { txType, amountMinor, currency, merchant, p, s, itemSummary, method, note, occurredAt ->
+                            onSave = { txType, amountMinor, currency, merchant, p, s, note, occurredAt ->
                                 app.expenseManager.updateExpense(
                                     expenseId = expenseId,
                                     transactionType = txType,
@@ -653,8 +648,6 @@ internal fun LedgerAppRoot(
                                     merchant = merchant,
                                     categoryPrimary = p,
                                     categorySecondary = s,
-                                    itemSummary = itemSummary,
-                                    fundingAccount = method,
                                     note = note,
                                     occurredAt = occurredAt
                                 )
@@ -680,12 +673,6 @@ internal fun LedgerAppRoot(
                         }
                         EntryScreen(
                             viewModel = capture,
-                            expenses = expenses,
-                            pinned = settings.pinnedCategories,
-                            onUpdatePins = { pins -> app.settingsRepository.update { it.copy(pinnedCategories = pins) } },
-                            customPaymentMethods = settings.customPaymentMethods,
-                            onAddCustomPaymentMethod = customOptions::addPaymentMethod,
-                            onRemoveCustomPaymentMethod = customOptions::removePaymentMethod,
                             autoLaunchPicker = launchPicker,
                             sharedImageUris = sharedImageUris,
                             onClearSharedImages = shellViewModel::clearSharedImageUris,
@@ -827,15 +814,5 @@ internal fun LedgerAppRoot(
                     .padding(bottom = if (isTopLevelRoute) 8.dp else 16.dp)
             )
         }
-    }
-}
-
-private class CustomOptionCallbacks(private val settingsRepository: SettingsRepository) {
-    fun addPaymentMethod(value: String) = settingsRepository.update {
-        it.copy(customPaymentMethods = (it.customPaymentMethods + value).distinct())
-    }
-
-    fun removePaymentMethod(value: String) = settingsRepository.update {
-        it.copy(customPaymentMethods = it.customPaymentMethods.filterNot { option -> option == value })
     }
 }

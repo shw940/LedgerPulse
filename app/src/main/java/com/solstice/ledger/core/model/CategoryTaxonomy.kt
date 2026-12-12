@@ -2,7 +2,7 @@ package com.solstice.ledger.core.model
 
 /**
  * 一级 / 二级分层收支分类体系：
- * - 快记和完整选择器共用 20 个支出大类、8 个收入大类。
+ * - 分类选择器共用 20 个支出大类、8 个收入大类。
  * - 允许仅选一级大类（categorySecondary = ""），也支持细分到二级；
  * - 平滑兼容旧版扁平分类、历史「其他」数据与 AI 输出别名，零数据丢失。
  */
@@ -60,10 +60,8 @@ object CategoryTaxonomy {
         TransactionType.INCOME -> incomeTree[primary].orEmpty()
     }
 
-    fun defaultCategory(type: TransactionType): String = when (type) {
-        TransactionType.EXPENSE -> "餐饮"
-        TransactionType.INCOME -> "工资"
-    }
+    fun isValidSelection(type: TransactionType, primary: String, secondary: String): Boolean =
+        primary in categoriesFor(type) && (secondary.isEmpty() || secondary in subcategoriesFor(primary, type))
 
     private fun fallbackCategory(type: TransactionType): String = when (type) {
         TransactionType.EXPENSE -> "购物"
@@ -158,7 +156,15 @@ object CategoryTaxonomy {
         primaryRaw: String?,
         secondaryRaw: String? = "",
         type: TransactionType = TransactionType.EXPENSE
-    ): Pair<String, String> {
+    ): Pair<String, String> = resolve(primaryRaw, secondaryRaw, type) ?: (fallbackCategory(type) to "")
+
+    // 人工确认的识图草稿不能把缺失分类或旧版占位词当成已选分类。
+    fun recognizedCategory(primary: String, secondary: String, type: TransactionType): Pair<String, String>? {
+        val explicit = primary.trim().takeUnless { it == "未分类" || it == "其他" || it == "其它" }
+        return resolve(explicit, secondary, type)
+    }
+
+    private fun resolve(primaryRaw: String?, secondaryRaw: String?, type: TransactionType): Pair<String, String>? {
         val tree = if (type == TransactionType.EXPENSE) expenseTree else incomeTree
         val aliases = if (type == TransactionType.EXPENSE) legacyExpenseAliases else legacyIncomeAliases
         val pClean = primaryRaw?.trim().orEmpty()
@@ -193,7 +199,7 @@ object CategoryTaxonomy {
             }
         }
 
-        return fallbackCategory(type) to ""
+        return null
     }
 
     fun promptDescription(type: TransactionType): String {

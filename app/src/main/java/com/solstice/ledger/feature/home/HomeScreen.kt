@@ -1125,8 +1125,6 @@ private fun InlinePendingBanner(
 
             val detail = buildList {
                 if (evidence.merchant.isNotBlank()) add(evidence.merchant)
-                val paymentMethod = evidence.paymentMethodDisplay().trim()
-                if (paymentMethod.isNotBlank()) add(paymentMethod)
                 add(LedgerTimeFormatters.formatTime(evidence.occurredAt))
                 if (evidence.isRefund) add("退款待抵扣")
                 else if (evidence.transactionType == TransactionType.INCOME) add("收入请手动录入")

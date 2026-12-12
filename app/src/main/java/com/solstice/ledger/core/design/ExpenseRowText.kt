@@ -39,12 +39,10 @@ internal fun expenseRowSubtitle(expense: Expense, withDate: Boolean = false): St
     )
 
 internal fun expenseRowSubtitle(expense: Expense, timeFormat: ExpenseRowTimeFormat): String {
-    val time = when (timeFormat) {
+    return when (timeFormat) {
         ExpenseRowTimeFormat.TIME_ONLY -> LedgerTimeFormatters.formatTime(expense.occurredAt)
         ExpenseRowTimeFormat.NUMERIC_DATE_TIME -> LedgerTimeFormatters.formatDateTime(expense.occurredAt)
         ExpenseRowTimeFormat.CHINESE_DATE_TIME -> Instant.ofEpochMilli(expense.occurredAt)
             .atZone(ZoneId.systemDefault()).format(chineseDateTime)
     }
-    val method = expense.paymentMethodDisplay().trim()
-    return if (method.isNotEmpty()) "$time · $method" else time
 }

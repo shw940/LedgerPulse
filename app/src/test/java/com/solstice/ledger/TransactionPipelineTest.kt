@@ -528,6 +528,41 @@ class TransactionPipelineTest {
     }
 
     @Test
+    fun `unselected categories cannot be saved as manual or screenshot expenses`() = runTest {
+        val store = InMemoryLedgerStore()
+        val pipeline = pipeline(store, { 1_700_000_000_000L }) { error("无需识别") }
+        for (primary in listOf("", "工资", "未分类")) {
+            assertTrue(runCatching {
+                pipeline.createManualExpense(amountMinor = 500, merchant = "", categoryPrimary = primary)
+            }.exceptionOrNull() is IllegalArgumentException)
+            assertTrue(runCatching {
+                pipeline.commitScreenshotExpense(amountMinor = 500, currency = "CNY", merchant = "",
+                    categoryPrimary = primary, occurredAt = 1_700_000_000_000L)
+            }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertTrue(store.getAllExpenses().isEmpty())
+    }
+
+    @Test
+    fun `editing visible fields preserves hidden screenshot data and does not lock it`() = runTest {
+        val now = 1_700_000_000_000L
+        val store = InMemoryLedgerStore()
+        val row = Expense(amountMinor = 1500, merchant = "咖啡店", categoryPrimary = "餐饮", categorySecondary = "饮品",
+            itemSummary = "拿铁", paymentChannel = "微信支付", fundingAccount = "招行 *1234", note = "",
+            occurredAt = now, createdAt = now, updatedAt = now, matchWindowExpiresAt = now)
+        val id = store.insertExpense(row)
+        val edited = ExpenseManager(store, clock = { now }).updateExpense(
+            expenseId = id, amountMinor = row.amountMinor, merchant = row.merchant,
+            categoryPrimary = row.categoryPrimary, categorySecondary = row.categorySecondary,
+            note = "出差早餐", occurredAt = now
+        )!!
+        assertEquals(row.itemSummary, edited.itemSummary)
+        assertEquals(row.fundingAccount, edited.fundingAccount)
+        assertEquals(row.paymentChannel, edited.paymentChannel)
+        assertEquals(setOf(ExpenseField.NOTE), edited.userLockedFields)
+    }
+
+    @Test
     fun `manual entry stores the summary on both the bill and its evidence`() = runTest {
         val store = InMemoryLedgerStore()
         val pipeline = pipeline(store, { 1_700_000_000_000L }) { error("手动记账无需识别") }

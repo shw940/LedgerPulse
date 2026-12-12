@@ -1,5 +1,6 @@
 package com.solstice.ledger.feature.autocapture
 
+import com.solstice.ledger.core.ai.CategoryMode
 import com.solstice.ledger.core.ai.ChatRequestOptions
 import com.solstice.ledger.core.ai.OpenAiChatTransport
 import com.solstice.ledger.core.ai.RecognitionException
@@ -54,7 +55,8 @@ class NotificationDecisionEngine(
             return NotificationDecisionResult(NotificationAction.Ignore("INCOME", "收入仅支持手动录入"), tag, null)
         }
         raw.requireAmount()
-        val tx = TxExtractCodec.enrichWithMemories(raw, snapshot.relevantMemories, settings, autoCategorize = action != "MERGE")
+        val mode = if (action == "MERGE") CategoryMode.MERGE else CategoryMode.AUTOMATIC
+        val tx = TxExtractCodec.enrichWithMemories(raw, snapshot.relevantMemories, settings, mode)
         val ref = obj.optNullableString("target_ref")
         val target = snapshot.refToExpenseId[ref]
         val refs = obj.optJSONArray("candidate_refs")
@@ -68,7 +70,7 @@ class NotificationDecisionEngine(
                         .map { it.expense.id }
                     compatible.ifEmpty { snapshot.recentCandidates.map { it.expense.id } }
                 }
-                val enrichedForDefer = TxExtractCodec.enrichWithMemories(raw, snapshot.relevantMemories, settings, autoCategorize = true)
+                val enrichedForDefer = TxExtractCodec.enrichWithMemories(raw, snapshot.relevantMemories, settings, CategoryMode.AUTOMATIC)
                 NotificationAction.Defer(fallbackIds, enrichedForDefer, "合并目标无效，请确认归属")
             } else NotificationAction.Merge(
                 target, tx, reason

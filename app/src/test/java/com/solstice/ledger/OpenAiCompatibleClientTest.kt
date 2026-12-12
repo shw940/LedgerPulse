@@ -167,6 +167,8 @@ class OpenAiCompatibleClientTest {
         assertFalse(options.has("purchase_platforms"))
         val methods = options.getJSONArray("payment_methods")
         assertEquals(settings.allPaymentMethods(), List(methods.length()) { methods.getString(it) })
+        assertEquals("餐饮", result.categoryPrimary)
+        assertEquals("饮品", result.categorySecondary)
         assertEquals("两杯美式", result.itemSummary)
         assertEquals("店铺券抵扣5元", result.note)
         assertEquals("咖啡店", result.merchant)
@@ -177,6 +179,30 @@ class OpenAiCompatibleClientTest {
         assertEquals(config.modelId, result.recognizerTag)
     }
 
+
+    @Test
+    fun `screenshots never turn a missing category into a merchant preference or shopping`() = runTest {
+        var category = ""
+        val assist = ExpenseAiAssistImpl(client {
+            200 to chatReply("""{"v":1,"decision":"RECORD","transaction":{"tx_type":"EXPENSE",
+                "amount":"12.50","merchant":"便利店","category_primary":"$category"}}""")
+        }, { settings }, {
+            listOf(UserMemory(type = MemoryType.MERCHANT_CATEGORY, matchKey = "便利店",
+                valuePrimary = "餐饮", valueSecondary = "零食"))
+        })
+        suspend fun extract() = assist.extractFromScreenshots(listOf(ImagePayload("YWJj", "image/jpeg")))
+        for (missing in listOf("", "其他", "未分类", "无效类别", "工资")) {
+            category = missing
+            val result = extract()
+            assertEquals("", result.categoryPrimary)
+            assertEquals("", result.categorySecondary)
+            assertEquals(1250L, result.amountMinor)
+        }
+        category = "购物"
+        assertEquals("购物", extract().categoryPrimary)
+        category = "餐饮"
+        assertEquals("", extract().categorySecondary)
+    }
 
     @Test
     fun `connection failures retry the same request`() = runTest {

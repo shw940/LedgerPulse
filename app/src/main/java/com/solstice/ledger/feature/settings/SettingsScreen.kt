@@ -669,6 +669,7 @@ fun AiModelSettingsScreen(
 @Composable
 fun MemorySettingsScreen(
     memories: List<UserMemory>,
+    canClearMemories: Boolean,
     onDeleteMemory: (Long) -> Unit,
     onClearMemories: () -> Unit,
     onBack: () -> Unit
@@ -689,7 +690,7 @@ fun MemorySettingsScreen(
         itemSpacing = 0.dp,
         actions = {
             AnimatedVisibility(
-                visible = memories.isNotEmpty(),
+                visible = canClearMemories,
                 enter = fadeIn(LedgerMotion.fadeSpec()),
                 exit = fadeOut(LedgerMotion.fadeSpec())
             ) {
@@ -700,7 +701,7 @@ fun MemorySettingsScreen(
         if (memories.isEmpty()) {
             item(key = "empty") {
                 Text(
-                    text = "修改分类、合并账单或填写银行卡尾号时会自动记住，下次识别更准。",
+                    text = "修改分类或合并账单后，清记会记住商户偏好，帮助下次识别。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
@@ -781,12 +782,11 @@ private fun MemoryRow(memory: UserMemory, onDelete: () -> Unit) {
         MemoryType.MERCHANT_CATEGORY ->
             if (memory.valueSecondary.isNotBlank()) "${memory.valuePrimary} / ${memory.valueSecondary}" else memory.valuePrimary
         MemoryType.MERCHANT_ALIAS -> "→ ${memory.valuePrimary}"
-        MemoryType.OWN_CARD_LAST4 -> memory.valuePrimary
+        MemoryType.OWN_CARD_LAST4 -> return
     }
-    val title = if (memory.type == MemoryType.OWN_CARD_LAST4) "尾号 ${memory.matchKey}" else memory.matchKey
     ListItem(
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        headlineContent = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        headlineContent = { Text(memory.matchKey, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
             Text(
                 text = "$target · 用过 ${memory.hitCount} 次",

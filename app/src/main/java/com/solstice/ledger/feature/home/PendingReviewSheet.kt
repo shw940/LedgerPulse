@@ -104,7 +104,6 @@ internal fun PendingReviewSheet(
                         }
                         Text("${evidence.sourceAppName}  ·  ${LedgerTimeFormatters.formatFullDateTime(evidence.occurredAt)}",
                             style = MaterialTheme.typography.bodySmall)
-                        if (evidence.aiReason.isNotBlank()) Text(evidence.aiReason, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -143,7 +142,7 @@ internal fun PendingReviewSheet(
                 item {
                     Text("原支出  ·  ${expenseRowTitle(target)}  ${money(target.amountMinor)}",
                         style = MaterialTheme.typography.titleMedium)
-                    Text(listOf(LedgerTimeFormatters.formatFullDateTime(target.occurredAt), sources.joinToString("、"), target.paymentMethodDisplay())
+                    Text(listOf(LedgerTimeFormatters.formatFullDateTime(target.occurredAt), sources.joinToString("、"))
                         .filter { it.isNotBlank() }.joinToString("  ·  "), style = MaterialTheme.typography.bodySmall)
                     if (refund || eligible.size > 1) TextButton(onClick = { selected = null }) { Text("重选原支出") }
                     if (conflict) {

@@ -34,8 +34,8 @@ class ExpenseManager(
         merchant: String,
         categoryPrimary: String,
         categorySecondary: String = "",
-        itemSummary: String = "",
-        fundingAccount: String,
+        itemSummary: String? = null,
+        fundingAccount: String? = null,
         note: String,
         occurredAt: Long
     ): Expense? = store.runInTransaction {
@@ -48,9 +48,10 @@ class ExpenseManager(
             type = targetType
         )
 
-        val summary = if (current.legacyItems.isEmpty()) itemSummary.trim() else current.itemSummary
-        val method = fundingAccount.trim()
-        val methodChanged = method != current.paymentMethodDisplay().trim()
+        // 未提交的字段沿用事务中读到的值，避免把隐藏字段清空或标记为人工修改。
+        val summary = if (current.legacyItems.isEmpty()) itemSummary?.trim() ?: current.itemSummary else current.itemSummary
+        val method = fundingAccount?.trim()
+        val methodChanged = method != null && method != current.paymentMethodDisplay().trim()
 
         val locked = current.userLockedFields.toMutableSet()
         if (amountMinor != current.amountMinor) locked.add(ExpenseField.AMOUNT)
@@ -72,7 +73,7 @@ class ExpenseManager(
             categorySecondary = normSecondary,
             itemSummary = summary,
             paymentChannel = if (methodChanged) "" else current.paymentChannel,
-            fundingAccount = if (methodChanged) method else current.fundingAccount,
+            fundingAccount = if (methodChanged) method.orEmpty() else current.fundingAccount,
             note = note.trim(),
             occurredAt = occurredAt,
             updatedAt = clock(),

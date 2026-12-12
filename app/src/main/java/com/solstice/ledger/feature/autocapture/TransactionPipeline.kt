@@ -100,6 +100,7 @@ class TransactionPipeline(
         recognizerTag: String = "VLM"
     ): Long = store.runInTransaction {
         require(transactionType == TransactionType.EXPENSE) { "收入请手动录入" }
+        require(CategoryTaxonomy.isValidSelection(transactionType, categoryPrimary, categorySecondary)) { "请选择分类" }
         val now = clock()
         val (normPrimary, normSecondary) = CategoryTaxonomy.normalize(categoryPrimary, categorySecondary)
         val cleanMerchant = merchant.trim().ifBlank { normPrimary }
@@ -166,6 +167,7 @@ class TransactionPipeline(
         note: String = "",
         occurredAt: Long = clock()
     ): Long = store.runInTransaction {
+        require(CategoryTaxonomy.isValidSelection(transactionType, categoryPrimary, categorySecondary)) { "请选择分类" }
         val now = clock()
         val (normPrimary, normSecondary) = CategoryTaxonomy.normalize(
             categoryPrimary,
@@ -468,7 +470,7 @@ class TransactionPipeline(
         val id = store.insertEvidence(evidence.copy(expenseId = target.id))
         return Committed(PipelineOutcome.RefundApplied(target.id, id, full, evidence.aiReason)) {
             reminderScheduler.cancelReminder(target.id)
-            reminderScheduler.notifyImmediateUpdate(target.id, "${target.merchant} · $description", evidence.aiReason)
+            reminderScheduler.notifyImmediateUpdate(target.id, "${target.merchant} · $description", "点击查看原账单")
         }
     }
     private fun appendNote(existing: String, addition: String): String {

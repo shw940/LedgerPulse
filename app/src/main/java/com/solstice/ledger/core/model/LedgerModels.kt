@@ -102,10 +102,6 @@ data class Expense(
     fun categoryDisplay(): String =
         if (categorySecondary.isNotBlank()) "$categoryPrimary / $categorySecondary" else categoryPrimary
 
-    fun searchableItemTexts(): List<String> =
-        if (legacyItems.isNotEmpty()) legacyItems.map { it.name }
-        else listOfNotNull(itemSummary.trim().takeIf { it.isNotEmpty() })
-
     /** 统一读取支付方式（优先真实资金账户/支付方式，回退旧版支付渠道） */
     fun paymentMethodDisplay(): String = fundingAccount.ifBlank { paymentChannel }
 }
@@ -287,7 +283,7 @@ enum class AppThemePalette(val label: String, val subtitle: String) {
 }
 
 /**
- * 默认支付方式预设（用户可自由新增自定义项并持久化复用）
+ * 自动识别使用的支付方式预设
  */
 object PaymentOptionDefaults {
     val defaultPaymentMethods: List<String> = listOf(
@@ -311,8 +307,7 @@ data class AiSettings(
     val monthlyBudgetMinor: Long = 0L,
     /** 外观配色方案 */
     val themePalette: AppThemePalette = AppThemePalette.FINANCE_BLUE,
-    /** 用户自定义支付方式（如具体银行卡/信用卡名） */
-    val pinnedCategories: List<String> = emptyList(),
+    /** 兼容旧版留存的支付方式，仅供自动识别使用 */
     val customPaymentMethods: List<String> = emptyList(),
     /** 首次启动引导是否已完成（完成或跳过后不再出现） */
     val onboardingCompleted: Boolean = false,

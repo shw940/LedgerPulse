@@ -1,6 +1,7 @@
 package com.solstice.ledger.core.store
 
 import androidx.room.*
+import com.solstice.ledger.core.model.CategoryTaxonomy
 import com.solstice.ledger.core.model.Expense
 import com.solstice.ledger.core.model.LedgerTimeFormatters
 import com.solstice.ledger.core.model.TransactionType
@@ -123,7 +124,7 @@ class FixedExpenses(private val db: LedgerDatabase, private val pipeline: Transa
     val schedule = combine(dao.observePlans(), dao.observeDecisions(), ::FixedSchedule)
 
     suspend fun save(plan: FixedPlan) {
-        require(plan.amount > 0 && plan.category.isNotBlank())
+        require(plan.amount > 0 && CategoryTaxonomy.isValidSelection(TransactionType.EXPENSE, plan.category, plan.secondary))
         require(plan.startMinute == null || plan.startMinute in 0 until 1440)
         if (plan.id == 0L) dao.insert(plan) else check(dao.update(plan) == 1)
     }

@@ -3,7 +3,6 @@ package com.solstice.ledger.feature.detail
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -36,18 +35,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.InputChip
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -57,7 +51,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
@@ -240,7 +233,7 @@ internal fun AmountEditSheet(
     }
 }
 
-/** 通用单字段文本编辑抽屉（商户、摘要、备注）。 */
+/** 通用单字段文本编辑抽屉（商户、备注）。 */
 @Composable
 internal fun TextEditSheet(
     title: String,
@@ -298,8 +291,7 @@ internal fun SingleChoiceSheet(
         dismissed = true
         val chosen = pendingOption
         pendingOption = null
-        if (chosen != null) onSelect(chosen)
-        onDismiss()
+        if (chosen != null) onSelect(chosen) else onDismiss()
     }
 
     ModalBottomSheet(onDismissRequest = ::finishDismiss, sheetState = sheetState) {
@@ -462,7 +454,7 @@ internal fun CategoryPickerSheet(
                     text = "${type.label}分类",
                     style = MaterialTheme.typography.titleMedium
                 )
-                TextButton(onClick = ::confirmSelection) { Text("完成") }
+                TextButton(onClick = ::confirmSelection, enabled = selectedPrimary in primaries) { Text("完成") }
             }
 
             rows.forEach { rowItems ->
@@ -601,193 +593,6 @@ internal fun CategoryPickerSheet(
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-/**
- * 标准 MD3 底部抽屉选择器（支付方式）：点选即提交并收起；
- * 支持新增 / 删除自定义项（永久保存到本地）。
- */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-internal fun OptionLibraryBottomSheet(
-    title: String,
-    subtitle: String?,
-    defaultOptions: List<String>,
-    customOptions: List<String>,
-    selectedValue: String,
-    inputPlaceholder: String,
-    onSelect: (String) -> Unit,
-    onAddCustom: (String) -> Unit,
-    onRemoveCustom: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
-    var newOptionText by remember { mutableStateOf("") }
-    val customOnly = remember(defaultOptions, customOptions) {
-        customOptions.filter { it !in defaultOptions }
-    }
-    var pendingChoice by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
-    var dismissed by remember { mutableStateOf(false) }
-
-    fun finishDismiss() {
-        if (dismissed) return
-        dismissed = true
-        val chosen = pendingChoice
-        pendingChoice = null
-        if (chosen != null) {
-            if (chosen.second) onAddCustom(chosen.first)
-            onSelect(chosen.first)
-        }
-        onDismiss()
-    }
-
-    fun choose(value: String, addToLibrary: Boolean = false) {
-        pendingChoice = value to addToLibrary
-        scope.hideSheetThen(sheetState, ::finishDismiss)
-    }
-
-    fun commitNew() {
-        val clean = newOptionText.trim()
-        if (clean.isNotBlank()) {
-            choose(clean, addToLibrary = true)
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = ::finishDismiss,
-        sheetState = sheetState
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(start = 24.dp, end = 24.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(text = title, style = MaterialTheme.typography.titleMedium)
-                    if (subtitle != null) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                if (selectedValue.isNotBlank()) {
-                    TextButton(onClick = { choose("") }) {
-                        Text("清空")
-                    }
-                }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                defaultOptions.forEach { opt ->
-                    val isSelected = selectedValue == opt
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = { choose(opt) },
-                        leadingIcon = if (isSelected) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(FilterChipDefaults.IconSize)
-                                )
-                            }
-                        } else null,
-                        label = { Text(opt) }
-                    )
-                }
-            }
-
-            if (customOnly.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "我的自定义",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .animateContentSize(LedgerMotion.sizeChange)
-                    ) {
-                        customOnly.forEach { opt ->
-                            val isSelected = selectedValue == opt
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                InputChip(
-                                    selected = isSelected,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                    onClick = { choose(opt) },
-                                    label = { Text(opt) },
-                                    leadingIcon = if (isSelected) {
-                                        {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(FilterChipDefaults.IconSize)
-                                            )
-                                        }
-                                    } else null
-                                )
-                                IconButton(
-                                    onClick = { onRemoveCustom(opt) },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "删除 $opt",
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = newOptionText,
-                    onValueChange = { newOptionText = it },
-                    placeholder = { Text(inputPlaceholder) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { commitNew() }),
-                    modifier = Modifier.weight(1f)
-                )
-                FilledTonalButton(
-                    onClick = { commitNew() },
-                    enabled = newOptionText.isNotBlank(),
-                    modifier = Modifier.height(52.dp)
-                ) {
-                    Text("添加")
                 }
             }
         }

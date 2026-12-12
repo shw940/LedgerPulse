@@ -5,7 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -19,7 +18,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Backspace
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -39,17 +37,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.solstice.ledger.core.design.*
 import com.solstice.ledger.core.design.theme.LedgerSemanticColors
-import com.solstice.ledger.core.model.Expense
 import com.solstice.ledger.core.model.LedgerTimeFormatters
 import com.solstice.ledger.core.model.MoneyFormatters
-import com.solstice.ledger.core.model.PaymentOptionDefaults
 import com.solstice.ledger.core.model.PendingExpenseDraft
 import com.solstice.ledger.core.model.TransactionType
 import com.solstice.ledger.core.store.FixedPlan
 import com.solstice.ledger.core.store.RepeatPeriod
 import com.solstice.ledger.feature.detail.CategoryPickerSheet
 import com.solstice.ledger.feature.detail.DateTimeEditDialogs
-import com.solstice.ledger.feature.detail.OptionLibraryBottomSheet
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -58,12 +53,6 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun EntryScreen(
     viewModel: CaptureDraftViewModel,
-    expenses: List<Expense>,
-    pinned: List<String>,
-    onUpdatePins: (List<String>) -> Unit,
-    customPaymentMethods: List<String>,
-    onAddCustomPaymentMethod: (String) -> Unit,
-    onRemoveCustomPaymentMethod: (String) -> Unit,
     autoLaunchPicker: Boolean,
     sharedImageUris: List<Uri>,
     onClearSharedImages: () -> Unit,
@@ -77,9 +66,6 @@ internal fun EntryScreen(
     val type = draft.transactionType
     val fixed = state.period != null
     val original = state.editingPlan
-    val categories = remember(type, expenses, pinned) { quickCategories(type, expenses, pinned) }
-    val selected = QuickCategory(draft.categoryPrimary, draft.categorySecondary)
-    val isPinned = selected.key(type) in pinned
     val colors = MaterialTheme.colorScheme
     val accent = if (type == TransactionType.EXPENSE) colors.primary else LedgerSemanticColors.income()
     val scope = rememberCoroutineScope()
@@ -88,8 +74,6 @@ internal fun EntryScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var showCategories by rememberSaveable { mutableStateOf(false) }
     var showDate by rememberSaveable { mutableStateOf(false) }
-    var showMethod by rememberSaveable { mutableStateOf(false) }
-    var showExtra by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = MAX_PICK_IMAGES),
@@ -161,12 +145,12 @@ internal fun EntryScreen(
                 }
                 Button(
                     onClick = {
-                        if (amount != null) submit {
+                        if (amount != null && state.hasCategory) submit {
                             if (fixed) onSavePlan(state.toPlan(LocalDate.now()))
                             else onSave(draft.copy(amountMinor = amount))
                         }
                     },
-                    enabled = !saving && !state.isRecognizing && amount != null,
+                    enabled = !saving && !state.isRecognizing && amount != null && state.hasCategory,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
                 ) { Text(if (saving) "正在保存…" else "保存", style = MaterialTheme.typography.titleMedium) }
             }
@@ -179,8 +163,7 @@ internal fun EntryScreen(
         ) {
             if (original == null && !draft.fromScreenshot) {
                 LedgerSegments(TransactionType.entries.map { it.label }, type.ordinal, accent, Modifier.fillMaxWidth()) {
-                    val next = TransactionType.entries[it]
-                    viewModel.update(state.switchType(next, quickCategories(next, expenses, pinned).first()))
+                    viewModel.update(state.switchType(TransactionType.entries[it]))
                 }
             }
             state.bannerState?.let { banner ->
@@ -212,25 +195,16 @@ internal fun EntryScreen(
                         LedgerTimeFormatters.formatFullDateTime(draft.occurredAt).dropLast(3),
                         onClick = { focus.clearFocus(); showDate = true })
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant.copy(alpha = .5f))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        EntryRow("分类", listOf(selected.primary, selected.secondary).filter(String::isNotBlank).joinToString(" · "),
-                            modifier = Modifier.weight(1f),
-                            badge = { CategoryIconBadge(selected.primary, selected.secondary, type, 30.dp) },
-                            onClick = { focus.clearFocus(); showCategories = true })
-                        IconButton(onClick = { onUpdatePins(togglePin(type, selected, pinned)) }) {
-                            Icon(if (isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
-                                if (isPinned) "取消固定分类" else "固定到常用分类",
-                                Modifier.size(19.dp), tint = if (isPinned) accent else colors.onSurfaceVariant)
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        categories.forEach { item ->
-                            FilterChip(selected == item, onClick = { selectCategory(item.primary, item.secondary) },
-                                label = { Text(item.label) })
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
+                    EntryRow(
+                        label = "分类",
+                        value = if (state.hasCategory) {
+                            listOf(draft.categoryPrimary, draft.categorySecondary).filter(String::isNotBlank).joinToString(" · ")
+                        } else "请选择分类",
+                        badge = {
+                            if (state.hasCategory) CategoryIconBadge(draft.categoryPrimary, draft.categorySecondary, type, 30.dp)
+                        },
+                        onClick = { focus.clearFocus(); showCategories = true }
+                    )
                 }
             }
             OutlinedTextField(draft.merchant, { update(draft.copy(merchant = it)) },
@@ -256,36 +230,13 @@ internal fun EntryScreen(
                         }
                     }
                 }
-            } else {
-                if (!draft.fromScreenshot) {
-                    TextButton(onClick = { showExtra = !showExtra }) {
-                        Text("摘要与支付方式")
-                        Icon(if (showExtra) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
-                    }
-                }
-                AnimatedVisibility(showExtra || draft.fromScreenshot) {
-                    Column {
-                        OutlinedTextField(draft.itemSummary, { update(draft.copy(itemSummary = it)) },
-                            label = { Text("摘要") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.large)
-                        EntryRow("支付方式", draft.fundingAccount.ifBlank { "可选" },
-                            onClick = { focus.clearFocus(); showMethod = true })
-                    }
-                }
             }
         }
     }
-    if (showCategories) CategoryPickerSheet(type, selected.primary, selected.secondary,
+    if (showCategories) CategoryPickerSheet(type, draft.categoryPrimary, draft.categorySecondary,
         onCommit = ::selectCategory, onDismiss = { showCategories = false })
     if (showDate) DateTimeEditDialogs(draft.occurredAt,
         onConfirm = { update(draft.copy(occurredAt = it)) }, onDismiss = { showDate = false })
-    if (showMethod) OptionLibraryBottomSheet(
-        title = "支付方式", subtitle = null, defaultOptions = PaymentOptionDefaults.defaultPaymentMethods,
-        customOptions = customPaymentMethods, selectedValue = draft.fundingAccount,
-        inputPlaceholder = "添加方式，如招行尾号 1234", onSelect = { update(draft.copy(fundingAccount = it)) },
-        onAddCustom = onAddCustomPaymentMethod, onRemoveCustom = onRemoveCustomPaymentMethod,
-        onDismiss = { showMethod = false }
-    )
     if (deleting && original != null) AlertDialog(onDismissRequest = { deleting = false },
         title = { Text("删除固定支出计划？") },
         text = { Text("删除「${original.title()}」的重复安排，保留已入账的账单。") },
@@ -295,10 +246,10 @@ internal fun EntryScreen(
 
 @Composable
 private fun EntryRow(
-    label: String, value: String, modifier: Modifier = Modifier,
+    label: String, value: String,
     badge: @Composable () -> Unit = {}, onClick: () -> Unit
 ) {
-    Row(modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 56.dp)
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 56.dp)
         .padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, style = MaterialTheme.typography.bodyMedium)
