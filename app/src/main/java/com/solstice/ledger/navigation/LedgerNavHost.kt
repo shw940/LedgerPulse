@@ -1,10 +1,6 @@
 package com.solstice.ledger.navigation
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
@@ -51,9 +47,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraphBuilder
+import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -62,6 +61,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.solstice.ledger.LedgerApp
 import com.solstice.ledger.core.design.PermissionChecklistSheet
+import com.solstice.ledger.core.design.SharedAxisSlide
+import com.solstice.ledger.core.design.slideAndFadeIn
 import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.core.model.AppUpdateUiState
 import com.solstice.ledger.core.model.MoneyFormatters
@@ -125,6 +126,29 @@ private object Routes {
 
     fun detail(expenseId: Long) = "detail/$expenseId"
 
+}
+
+@Composable
+internal fun LedgerNavHost(
+    navController: NavHostController,
+    startDestination: String,
+    builder: NavGraphBuilder.() -> Unit
+) {
+    val slide = with(LocalDensity.current) { SharedAxisSlide.roundToPx() }
+    fun enter(from: String?, to: String?, direction: Int) =
+        if (from in Routes.TOP_LEVEL && to in Routes.TOP_LEVEL) LedgerMotion.swapIn
+        else slideAndFadeIn(direction * slide)
+
+    NavHost(
+        navController = navController,
+        startDestination = startDestination,
+        modifier = Modifier.fillMaxSize(),
+        enterTransition = { enter(initialState.destination.route, targetState.destination.route, 1) },
+        popEnterTransition = { enter(initialState.destination.route, targetState.destination.route, -1) },
+        exitTransition = { LedgerMotion.swapOut },
+        popExitTransition = { LedgerMotion.swapOut },
+        builder = builder
+    )
 }
 
 @Composable
@@ -335,55 +359,7 @@ internal fun LedgerAppRoot(
                         Routes.HOME
                     }
                 }
-                NavHost(
-                    navController = navController,
-                    startDestination = startRoute,
-                    modifier = Modifier.fillMaxSize(),
-                    enterTransition = {
-                        val fromTop = initialState.destination.route in Routes.TOP_LEVEL
-                        val toTop = targetState.destination.route in Routes.TOP_LEVEL
-                        if (fromTop && toTop) {
-                            fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM))
-                        } else {
-                            slideInHorizontally(
-                                animationSpec = LedgerMotion.enterSpec(),
-                                initialOffsetX = { fullWidth -> fullWidth / 8 }
-                            ) + fadeIn(LedgerMotion.enterSpec(200))
-                        }
-                    },
-                    exitTransition = {
-                        val fromTop = initialState.destination.route in Routes.TOP_LEVEL
-                        val toTop = targetState.destination.route in Routes.TOP_LEVEL
-                        if (fromTop && toTop) {
-                            fadeOut(LedgerMotion.fadeSpec())
-                        } else {
-                            fadeOut(
-                                animationSpec = LedgerMotion.exitSpec(180),
-                                targetAlpha = 0.94f
-                            )
-                        }
-                    },
-                    popEnterTransition = {
-                        if (initialState.destination.route in Routes.TOP_LEVEL && targetState.destination.route in Routes.TOP_LEVEL) {
-                            fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM))
-                        } else {
-                            fadeIn(
-                                animationSpec = LedgerMotion.enterSpec(200),
-                                initialAlpha = 0.94f
-                            )
-                        }
-                    },
-                    popExitTransition = {
-                        if (initialState.destination.route in Routes.TOP_LEVEL && targetState.destination.route in Routes.TOP_LEVEL) {
-                            fadeOut(LedgerMotion.fadeSpec())
-                        } else {
-                            slideOutHorizontally(
-                                animationSpec = LedgerMotion.exitSpec(200),
-                                targetOffsetX = { fullWidth -> fullWidth / 8 }
-                            ) + fadeOut(LedgerMotion.exitSpec())
-                        }
-                    }
-                ) {
+                LedgerNavHost(navController, startRoute) {
                     composable(Routes.ONBOARDING) {
                         OnboardingScreen(
                             settings = settings,
@@ -687,8 +663,8 @@ internal fun LedgerAppRoot(
 
                 AnimatedVisibility(
                     visible = showBottomBar,
-                    enter = fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)),
-                    exit = fadeOut(LedgerMotion.fadeSpec()),
+                    enter = LedgerMotion.swapIn,
+                    exit = LedgerMotion.swapOut,
                     modifier = Modifier.align(Alignment.BottomCenter)
                 ) {
                     val colors = MaterialTheme.colorScheme

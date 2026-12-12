@@ -6,8 +6,6 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
@@ -795,9 +793,9 @@ private fun AnimatedFieldValue(
         modifier = modifier,
         contentAlignment = contentAlignment,
         transitionSpec = {
-            (fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) +
-                slideInVertically(LedgerMotion.enterSpec()) { h -> h / 3 }) togetherWith
-                fadeOut(LedgerMotion.fadeSpec()) using
+            (LedgerMotion.swapIn +
+                slideInVertically(LedgerMotion.swapInSpec()) { h -> h / 3 }) togetherWith
+                LedgerMotion.swapOut using
                 SizeTransform(clip = false) { _, _ -> LedgerMotion.sizeChange }
         },
         label = "fieldValue"

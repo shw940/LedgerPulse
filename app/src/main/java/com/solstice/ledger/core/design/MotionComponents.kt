@@ -1,15 +1,13 @@
 package com.solstice.ledger.core.design
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -71,10 +69,9 @@ fun <T : Comparable<T>> DirectionalSlideContent(
         transitionSpec = {
             val forward = targetState > initialState
             val dir = if (forward) 1 else -1
-            (slideInHorizontally(LedgerMotion.enterSpec()) { w -> dir * w / 5 } +
-                fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM))) togetherWith
-                (slideOutHorizontally(LedgerMotion.exitSpec()) { w -> -dir * w / 5 } +
-                    fadeOut(LedgerMotion.fadeSpec())) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
+            val slide = slideInHorizontally(LedgerMotion.swapInSpec()) { w -> dir * w / 5 }
+            (LedgerMotion.swapIn + slide) togetherWith LedgerMotion.swapOut using
+                SizeTransform { _, _ -> LedgerMotion.sizeChange }
         },
         label = "directionalSlide"
     ) { value -> content(value) }
@@ -97,16 +94,13 @@ fun Modifier.pressScaleEffect(
     }
 }
 
-/** 共享轴 X：前进时新页从右侧滑入、旧页向左淡出；后退反之。首次引导步骤切换使用。 */
-internal fun sharedAxisX(forward: Boolean, slideDistance: Int): ContentTransform {
-    val direction = if (forward) 1 else -1
-    return (
-        slideInHorizontally(LedgerMotion.enterSpec()) { slideDistance * direction } +
-            fadeIn(LedgerMotion.enterSpec())
-        ) togetherWith (
-        slideOutHorizontally(LedgerMotion.enterSpec()) { -slideDistance * direction } +
-            fadeOut(LedgerMotion.exitSpec())
-        )
-}
+internal fun AnimatedContentTransitionScope<*>.swapContent(): ContentTransform =
+    LedgerMotion.swapIn togetherWith LedgerMotion.swapOut using SizeTransform { _, _ -> LedgerMotion.sizeChange }
 
 internal val SharedAxisSlide = 30.dp
+
+internal fun slideAndFadeIn(distance: Int) =
+    LedgerMotion.swapIn + slideInHorizontally(LedgerMotion.swapInSpec()) { distance }
+
+internal fun sharedAxisX(forward: Boolean, slideDistance: Int): ContentTransform =
+    slideAndFadeIn(if (forward) slideDistance else -slideDistance) togetherWith LedgerMotion.swapOut

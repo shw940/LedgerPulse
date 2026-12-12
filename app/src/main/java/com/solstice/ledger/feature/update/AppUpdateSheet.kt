@@ -1,11 +1,7 @@
 package com.solstice.ledger.feature.update
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.solstice.ledger.core.design.swapContent
 import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.core.model.AppUpdateConfig
 import com.solstice.ledger.core.model.AppUpdateUiState
@@ -108,10 +105,7 @@ fun AppUpdateSheet(
             AnimatedContent(
                 targetState = state,
                 contentKey = { it::class },
-                transitionSpec = {
-                    fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith
-                        fadeOut(LedgerMotion.fadeSpec()) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
-                },
+                transitionSpec = { swapContent() },
                 label = "update_sheet_actions"
             ) { target ->
                 when (target) {

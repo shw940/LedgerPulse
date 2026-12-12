@@ -7,14 +7,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -144,10 +142,7 @@ fun PermissionChecklistSheet(
             AnimatedContent(
                 targetState = status.notificationListenerGranted,
                 modifier = Modifier.padding(top = 16.dp),
-                transitionSpec = {
-                    fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith
-                        fadeOut(LedgerMotion.fadeSpec()) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
-                },
+                transitionSpec = { swapContent() },
                 label = "permission_sheet_actions"
             ) { isCoreReady ->
                 val buttonModifier = Modifier.fillMaxWidth().height(48.dp)
@@ -326,10 +321,7 @@ private fun PermissionStateTrailing(
 ) {
     AnimatedContent(
         targetState = granted,
-        transitionSpec = {
-            fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith
-                fadeOut(LedgerMotion.fadeSpec()) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
-        },
+        transitionSpec = { swapContent() },
         contentAlignment = Alignment.CenterEnd,
         modifier = modifier,
         label = "permission_trailing"

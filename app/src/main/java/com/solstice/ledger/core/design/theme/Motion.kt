@@ -5,6 +5,8 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 
@@ -25,6 +27,13 @@ object LedgerMotion {
     fun <T> fadeSpec(duration: Int = SHORT): FiniteAnimationSpec<T> = tween(duration, easing = Standard)
     fun <T> enterSpec(duration: Int = MEDIUM): FiniteAnimationSpec<T> = tween(duration, easing = EmphasizedDecelerate)
     fun <T> exitSpec(duration: Int = SHORT): FiniteAnimationSpec<T> = tween(duration, easing = EmphasizedAccelerate)
+
+    // 同一区域替换内容时，旧内容完全消失后再显示新内容。位移和透明度使用同一时钟。
+    private const val SWAP_OUT = 90
+    fun <T> swapInSpec(): FiniteAnimationSpec<T> =
+        tween(SHORT, delayMillis = SWAP_OUT, easing = EmphasizedDecelerate)
+    val swapIn = fadeIn(swapInSpec())
+    val swapOut = fadeOut(exitSpec(SWAP_OUT))
 
     /** 行高亮：等待 SHORT 后在 LONG 内淡出（撤销、合并、字段保存后的定位提示） */
     fun <T> highlightFadeSpec(): FiniteAnimationSpec<T> =

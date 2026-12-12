@@ -2,12 +2,10 @@ package com.solstice.ledger.feature.detail
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -77,6 +75,7 @@ import com.solstice.ledger.core.design.CurrencyDropdownMenu
 import com.solstice.ledger.core.design.categoryAccentColors
 import com.solstice.ledger.core.design.categoryIcon
 import com.solstice.ledger.core.design.hideSheetThen
+import com.solstice.ledger.core.design.swapContent
 import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.core.design.theme.LedgerSemanticColors
 import com.solstice.ledger.core.model.CategoryTaxonomy
@@ -549,10 +548,7 @@ internal fun CategoryPickerSheet(
                     ) {
                         AnimatedContent(
                             targetState = primary,
-                            transitionSpec = {
-                                fadeIn(LedgerMotion.fadeSpec()) togetherWith fadeOut(LedgerMotion.fadeSpec()) using
-                                    SizeTransform { _, _ -> LedgerMotion.sizeChange }
-                            },
+                            transitionSpec = { swapContent() },
                             label = "detailSubcategories"
                         ) { activeP ->
                             FlowRow(

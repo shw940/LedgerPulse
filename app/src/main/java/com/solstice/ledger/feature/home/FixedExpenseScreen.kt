@@ -1,5 +1,6 @@
 package com.solstice.ledger.feature.home
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -50,7 +51,7 @@ internal fun FixedExpenseScreen(
     modifier: Modifier = Modifier
 ) {
     val empty = schedule.plans.isEmpty()
-    Column(modifier.fillMaxSize()) {
+    Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         TopAppBar(
             title = { Text("定期支出") },
             navigationIcon = {

@@ -6,7 +6,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -14,7 +13,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -98,6 +96,7 @@ import com.solstice.ledger.core.design.AutoCapturePermissionGroup
 import com.solstice.ledger.core.design.SettingsSectionLabel
 import com.solstice.ledger.core.design.monitoredAppsContent
 import com.solstice.ledger.core.design.rememberMonitoredAppsState
+import com.solstice.ledger.core.design.swapContent
 import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.core.design.theme.previewSwatchFor
 import com.solstice.ledger.core.log.LogFormat
@@ -247,10 +246,7 @@ fun SettingsHomeScreen(
             ) {
                 AnimatedContent(
                     targetState = lastBanner,
-                    transitionSpec = {
-                        fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith
-                            fadeOut(LedgerMotion.fadeSpec()) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
-                    },
+                    transitionSpec = { swapContent() },
                     label = "settings_home_banner",
                     modifier = Modifier.padding(bottom = 16.dp)
                 ) { kind ->
@@ -394,10 +390,7 @@ private fun SettingsEntry(
             AnimatedContent(
                 targetState = summaryKey to summary,
                 contentKey = { it.first },
-                transitionSpec = {
-                    fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith
-                        fadeOut(LedgerMotion.fadeSpec()) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
-                },
+                transitionSpec = { swapContent() },
                 contentAlignment = Alignment.CenterEnd,
                 label = "entry_summary"
             ) { (_, text) ->
