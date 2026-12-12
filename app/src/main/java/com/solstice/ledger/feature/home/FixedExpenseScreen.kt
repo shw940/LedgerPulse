@@ -6,6 +6,8 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,13 +44,21 @@ internal fun FixedExpenseScreen(
     onMonthChange: (YearMonth) -> Unit,
     onReview: (DueExpense) -> Unit,
     onEdit: (FixedPlan) -> Unit,
+    onBack: () -> Unit,
     onExpenseClick: (Long) -> Unit,
     onRestore: (FixedDecision) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val empty = schedule.plans.isEmpty()
     Column(modifier.fillMaxSize()) {
-        TopAppBar(title = { Text("固定支出") })
+        TopAppBar(
+            title = { Text("定期支出") },
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回明细")
+                }
+            }
+        )
         Column(
             Modifier.align(Alignment.CenterHorizontally).widthIn(max = 640.dp).fillMaxWidth()
                 .weight(1f).padding(horizontal = 16.dp)
@@ -82,9 +92,9 @@ private fun EmptyPlans() {
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Spacer(Modifier.weight(1f))
-        Text("还没有固定支出", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+        Text("还没有定期支出", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
         Spacer(Modifier.height(8.dp))
-        Text("点底栏「记一笔」添加固定支出。", style = MaterialTheme.typography.bodyMedium,
+        Text("点底栏「记一笔」即可添加。", style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         Spacer(Modifier.weight(2f))
     }
@@ -139,7 +149,7 @@ private fun MonthList(
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (pending.isEmpty() && posted.isEmpty() && skipped.isEmpty()) {
                 item {
-                    Text("这个月没有固定支出", Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                    Text("这个月没有定期支出", Modifier.fillMaxWidth().padding(vertical = 48.dp),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center)
                 }

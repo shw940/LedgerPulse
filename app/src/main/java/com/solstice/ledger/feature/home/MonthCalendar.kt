@@ -8,7 +8,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -75,7 +75,12 @@ internal fun MonthCalendar(
                 }
             }
         }
-        CalendarLegend(shades, selected != today && month == YearMonth.from(today)) { onSelect(today) }
+        val returnLabel = when {
+            selected == today -> null
+            month == YearMonth.from(today) -> "今天"
+            else -> "回本月"
+        }
+        CalendarLegend(shades, returnLabel) { onSelect(today) }
     }
 }
 
@@ -97,7 +102,7 @@ private fun DayCell(
         if (today) append("，今天")
         if (day.hasBill) append("，有账单")
         if (day.heat > 0) append("，支出热度${day.heat}级")
-        day.fixed?.let { append("，固定支出${it.label}") }
+        day.fixed?.let { append("，定期支出${it.label}") }
     }
     val outline = when {
         selected -> Modifier.border(2.5.dp, colors.primary, shape)
@@ -127,8 +132,8 @@ private fun DayCell(
             }
             if (day.fixed != null) {
                 Icon(
-                    Icons.Rounded.Repeat, contentDescription = null,
-                    modifier = Modifier.align(Alignment.TopEnd).size(16.dp)
+                    Icons.Rounded.EventRepeat, contentDescription = null,
+                    modifier = Modifier.align(Alignment.TopEnd).size(17.dp)
                         .background(if (day.heat == 0 && !selected && !today) Color.Transparent else colors.surfaceContainer, CircleShape)
                         .padding(1.5.dp),
                     tint = when (day.fixed) {
@@ -144,13 +149,13 @@ private fun DayCell(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CalendarLegend(shades: List<Color>, showToday: Boolean, onToday: () -> Unit) {
+private fun CalendarLegend(shades: List<Color>, returnLabel: String?, onToday: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val label = MaterialTheme.typography.labelMedium
     BoxWithConstraints(Modifier.widthIn(max = 480.dp).fillMaxWidth()) {
         val center = maxWidth >= 110.dp + 204.dp * LocalDensity.current.fontScale
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (showToday && center) Spacer(Modifier.width(54.dp))
+            if (returnLabel != null && center) Spacer(Modifier.width(54.dp))
             FlowRow(
                 modifier = Modifier.weight(1f).padding(vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
@@ -162,13 +167,13 @@ private fun CalendarLegend(shades: List<Color>, showToday: Boolean, onToday: () 
                     Text("多", style = label, color = colors.onSurfaceVariant)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Icon(Icons.Rounded.Repeat, null, Modifier.size(15.dp), tint = fixedInk())
-                    Text("固定支出", style = label, color = colors.onSurfaceVariant)
+                    Icon(Icons.Rounded.EventRepeat, null, Modifier.size(16.dp), tint = fixedInk())
+                    Text("定期支出", style = label, color = colors.onSurfaceVariant)
                 }
             }
-            if (showToday) {
+            if (returnLabel != null) {
                 TextButton(onClick = onToday, modifier = Modifier.widthIn(min = 54.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp)) { Text("今天", style = label) }
+                    contentPadding = PaddingValues(horizontal = 4.dp)) { Text(returnLabel, style = label) }
             }
         }
     }
@@ -185,7 +190,7 @@ internal fun FixedExpenseRow(due: DueExpense, now: LocalDateTime, onClick: () ->
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         leadingContent = {
             Box(Modifier.size(36.dp).background(ink.copy(alpha = .1f), CircleShape), contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Repeat, null, Modifier.size(19.dp), tint = ink)
+                Icon(Icons.Rounded.EventRepeat, null, Modifier.size(19.dp), tint = ink)
             }
         },
         headlineContent = {

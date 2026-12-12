@@ -34,7 +34,7 @@ class EntryInteractionTest {
         compose.setContent {
             LedgerExpressiveTheme {
                 FixedExpenseScreen(schedule.value, now, YearMonth.from(now),
-                    expenses = emptyList(), onMonthChange = {}, onReview = {}, onEdit = {},
+                    expenses = emptyList(), onMonthChange = {}, onReview = {}, onEdit = {}, onBack = {},
                     onExpenseClick = {}, onRestore = {})
             }
         }
@@ -42,12 +42,12 @@ class EntryInteractionTest {
         compose.onNodeWithText("月安排", substring = true).assertDoesNotExist()
         compose.onNodeWithText("月度安排").assertDoesNotExist()
         compose.onNodeWithText("添加").assertDoesNotExist()
-        compose.onNodeWithText("添加固定支出").assertDoesNotExist()
+        compose.onNodeWithText("添加定期支出").assertDoesNotExist()
         compose.runOnIdle {
             val plan = FixedPlan(1, "月卡", 3000, "CNY", "交通", "", now.toLocalDate().toEpochDay(), RepeatPeriod.MONTHLY)
             schedule.value = FixedSchedule(listOf(plan))
         }
-        compose.onNodeWithText("添加固定支出").assertDoesNotExist()
+        compose.onNodeWithText("添加定期支出").assertDoesNotExist()
         compose.onNodeWithText("添加").assertDoesNotExist()
         compose.onNodeWithText("全部计划").performClick()
         compose.onNodeWithText("编辑").assertIsDisplayed()
@@ -68,13 +68,13 @@ class EntryInteractionTest {
                 MonthCalendar(selected.value, today, days) { selected.value = it }
             }
         }
-        compose.onNodeWithText("固定支出").assertHasNoClickAction()
+        compose.onNodeWithText("定期支出").assertHasNoClickAction()
         compose.onNodeWithText("支出少").assertHasNoClickAction()
         compose.onNodeWithText("有账单").assertDoesNotExist()
-        compose.onNodeWithContentDescription("12月14日，固定支出未到期").assertIsDisplayed()
-        val paid = compose.onNodeWithContentDescription("12月13日，今天，有账单，支出热度2级，固定支出已入账")
+        compose.onNodeWithContentDescription("12月14日，定期支出未到期").assertIsDisplayed()
+        val paid = compose.onNodeWithContentDescription("12月13日，今天，有账单，支出热度2级，定期支出已入账")
         paid.assertIsSelected()
-        compose.onNodeWithContentDescription("12月12日，有账单，支出热度4级，固定支出待确认")
+        compose.onNodeWithContentDescription("12月12日，有账单，支出热度4级，定期支出待确认")
             .performClick().assertIsSelected()
         paid.assertIsNotSelected()
         compose.onNodeWithText("今天").performClick()
@@ -93,7 +93,7 @@ class EntryInteractionTest {
         compose.setContent {
             LedgerExpressiveTheme {
                 FixedExpenseScreen(schedule.value, now, month.value, emptyList(), onMonthChange = { month.value = it },
-                    onReview = { reviewed = it.date.toEpochDay() }, onEdit = { edited = it },
+                    onReview = { reviewed = it.date.toEpochDay() }, onEdit = { edited = it }, onBack = {},
                     onExpenseClick = {}, onRestore = {
                         assertEquals(skipped, it)
                         schedule.value = FixedSchedule(listOf(plan))
@@ -127,7 +127,7 @@ class EntryInteractionTest {
                 )
             }
         }
-        compose.onNodeWithText("固定支出").assertDoesNotExist()
+        compose.onNodeWithText("定期支出").assertDoesNotExist()
         compose.onNodeWithText("自动记账").performClick()
         compose.runOnIdle { assertTrue(opened) }
     }

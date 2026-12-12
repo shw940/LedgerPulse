@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Today
+import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.graphics.Brush
@@ -64,6 +64,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -184,6 +188,7 @@ fun HomeScreen(
     now: LocalDateTime,
     onSelectDate: (LocalDate) -> Unit,
     schedule: FixedSchedule,
+    onOpenPlans: () -> Unit,
     onReviewFixed: (DueExpense) -> Unit,
     onSelectMonth: (YearMonth) -> Unit,
     recordedEvents: Flow<RecordedExpenseEvent>,
@@ -386,6 +391,7 @@ fun HomeScreen(
             ) {
                 BoxWithConstraints(Modifier.weight(1f)) {
                     val small = maxWidth < 170.dp * density.fontScale
+                    val compactMonth = maxWidth < 32.dp + 100.dp * density.fontScale
                     Column(
                         Modifier.clip(MaterialTheme.shapes.medium).clickable { showMonthPicker = true }
                             .heightIn(min = 48.dp).padding(start = 8.dp, end = 4.dp),
@@ -394,7 +400,7 @@ fun HomeScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             DirectionalSlideContent(target = selectedMonth, modifier = Modifier.weight(1f, fill = false)) { m ->
                                 Text(
-                                    LedgerTimeFormatters.formatMonth(m),
+                                    if (compactMonth) "${m.year}.${m.monthValue.toString().padStart(2, '0')}" else LedgerTimeFormatters.formatMonth(m),
                                     style = if (small || collapsed) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -407,9 +413,13 @@ fun HomeScreen(
                         }
                     }
                 }
-                if (selectedMonth != currentMonth) {
-                    IconButton(onClick = { onSelectDate(today) }) {
-                        Icon(Icons.Rounded.Today, "回本月", tint = colors.primary)
+                TooltipBox(
+                    positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                    tooltip = { PlainTooltip { Text("定期支出") } },
+                    state = rememberTooltipState()
+                ) {
+                    IconButton(onClick = onOpenPlans) {
+                        Icon(Icons.Rounded.EventRepeat, "定期支出", Modifier.size(23.dp))
                     }
                 }
                 IconButton(onClick = onOpenSearch) { Icon(Icons.Rounded.Search, "搜索账单", Modifier.size(22.dp)) }

@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -48,7 +48,7 @@ internal fun ExpenseListItem(
                     expenseRowTitle(expense), Modifier.weight(1f, fill = false),
                     style = titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
-                if (fixed) Icon(Icons.Rounded.Repeat, "固定支出", Modifier.size(15.dp), tint = colors.primary)
+                if (fixed) Icon(Icons.Rounded.EventRepeat, "定期支出", Modifier.size(15.dp), tint = colors.primary)
                 MultiEvidenceBadge(count = expense.evidenceCount)
             }
         },

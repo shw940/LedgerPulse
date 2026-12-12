@@ -117,7 +117,7 @@ internal fun EntryScreen(
         topBar = {
             TopAppBar(
                 title = { Text(when {
-                    original != null -> "编辑固定支出"
+                    original != null -> "编辑定期支出"
                     draft.fromScreenshot -> "确认账单"
                     else -> "记一笔"
                 }) },
@@ -174,7 +174,7 @@ internal fun EntryScreen(
                 onCurrency = { update(draft.copy(currency = it)) },
                 onChange = { viewModel.update(state.copy(expression = it)) })
             if (type == TransactionType.EXPENSE && !draft.fromScreenshot && original == null) {
-                LedgerSegments(listOf("普通支出", "固定支出"), if (fixed) 1 else 0, accent, Modifier.fillMaxWidth()) {
+                LedgerSegments(listOf("普通支出", "定期支出"), if (fixed) 1 else 0, accent, Modifier.fillMaxWidth()) {
                     viewModel.update(state.copy(period = if (it == 1) state.period ?: RepeatPeriod.MONTHLY else null))
                 }
             }
@@ -238,7 +238,7 @@ internal fun EntryScreen(
     if (showDate) DateTimeEditDialogs(draft.occurredAt,
         onConfirm = { update(draft.copy(occurredAt = it)) }, onDismiss = { showDate = false })
     if (deleting && original != null) AlertDialog(onDismissRequest = { deleting = false },
-        title = { Text("删除固定支出计划？") },
+        title = { Text("删除定期支出计划？") },
         text = { Text("删除「${original.title()}」后，已入账的账单会保留。") },
         confirmButton = { TextButton(onClick = { deleting = false; submit { onRemovePlan(original) } }) { Text("删除计划") } },
         dismissButton = { TextButton(onClick = { deleting = false }) { Text("取消") } })

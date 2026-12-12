@@ -20,8 +20,6 @@ import com.solstice.ledger.feature.entry.EntryScreen
 import com.solstice.ledger.feature.entry.CaptureEntryUiState
 import com.solstice.ledger.feature.home.FixedExpenseScreen
 import com.solstice.ledger.core.store.FixedPlan
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -123,7 +121,7 @@ private object Routes {
     const val ENTRY = "entry"
     const val FIXED = "fixed"
 
-    val TOP_LEVEL = setOf(HOME, FIXED, STATS)
+    val TOP_LEVEL = setOf(HOME, STATS)
 
     fun detail(expenseId: Long) = "detail/$expenseId"
 
@@ -208,12 +206,13 @@ internal fun LedgerAppRoot(
     }
 
     val expenses = loadedExpenses.orEmpty()
-    fun openTab(route: String) {
-        if (navController.currentDestination?.route == route) return
+    fun openFromHome(route: String) {
+        val current = navController.currentDestination?.route
+        if (current == route) return
         navController.navigate(route) {
-            popUpTo(Routes.HOME) { saveState = true }
+            popUpTo(Routes.HOME) { saveState = current == Routes.STATS }
             launchSingleTop = true
-            restoreState = true
+            restoreState = route == Routes.STATS
         }
     }
 
@@ -291,7 +290,7 @@ internal fun LedgerAppRoot(
         }
     }
 
-    val isTopLevelRoute = currentRoute in Routes.TOP_LEVEL
+    val showBottomBar = currentRoute in Routes.TOP_LEVEL || currentRoute == Routes.FIXED
     val settingsBadge = badgeRelease != null || updateState is AppUpdateUiState.Downloading ||
         updateState is AppUpdateUiState.ReadyToInstall ||
         (settings.listenerEnabled && (!permissionStatus.notificationListenerGranted || settings.monitoredPackages.isEmpty()))
@@ -411,6 +410,7 @@ internal fun LedgerAppRoot(
                             now = now,
                             onSelectDate = shellViewModel::selectDate,
                             schedule = fixedSchedule,
+                            onOpenPlans = { openFromHome(Routes.FIXED) },
                             onReviewFixed = { review = it },
                             onSelectMonth = shellViewModel::selectMonth,
                             recordedEvents = shellViewModel.recordedEvents,
@@ -456,6 +456,7 @@ internal fun LedgerAppRoot(
                             schedule = fixedSchedule,
                             now = now,
                             month = fixedMonth,
+                            onBack = { popBackFrom(Routes.FIXED) },
                             expenses = expenses,
                             onMonthChange = { fixedMonth = it },
                             onExpenseClick = { id -> navController.navigate(Routes.detail(id)) },
@@ -661,7 +662,7 @@ internal fun LedgerAppRoot(
                     composable(Routes.ENTRY) {
                         fun returnToPlans(message: String) {
                             popBackFrom(Routes.ENTRY)
-                            openTab(Routes.FIXED)
+                            openFromHome(Routes.FIXED)
                             showNotice(message)
                         }
                         EntryScreen(
@@ -674,7 +675,7 @@ internal fun LedgerAppRoot(
                             onSavePlan = { plan ->
                                 app.fixedExpenses.save(plan)
                                 if (plan.id == 0L) fixedMonth = YearMonth.from(plan.start())
-                                returnToPlans(if (plan.id == 0L) "已添加固定支出" else "已更新固定支出")
+                                returnToPlans(if (plan.id == 0L) "已添加定期支出" else "已更新定期支出")
                             },
                             onRemovePlan = { plan ->
                                 app.fixedExpenses.remove(plan)
@@ -685,7 +686,7 @@ internal fun LedgerAppRoot(
                 }
 
                 AnimatedVisibility(
-                    visible = isTopLevelRoute,
+                    visible = showBottomBar,
                     enter = fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)),
                     exit = fadeOut(LedgerMotion.fadeSpec()),
                     modifier = Modifier.align(Alignment.BottomCenter)
@@ -698,22 +699,15 @@ internal fun LedgerAppRoot(
                     NavigationBar(containerColor = colors.surfaceContainer, tonalElevation = 0.dp) {
                         NavigationBarItem(
                             colors = tabColors,
-                            selected = currentRoute == Routes.HOME,
+                            selected = currentRoute == Routes.HOME || currentRoute == Routes.FIXED,
                             onClick = {
                                 if (navController.currentDestination?.route != Routes.HOME) {
                                     // 起始目的地可能映射到离开 Tab 的已保存栈，直接返回现有首页条目。
-                                    navController.popBackStack(Routes.HOME, inclusive = false, saveState = true)
+                                    navController.popBackStack(Routes.HOME, inclusive = false, saveState = currentRoute == Routes.STATS)
                                 }
                             },
                             icon = { Icon(Icons.AutoMirrored.Rounded.ReceiptLong, contentDescription = null) },
                             label = { Text("明细") }
-                        )
-                        NavigationBarItem(
-                            colors = tabColors,
-                            selected = currentRoute == Routes.FIXED,
-                            onClick = { openTab(Routes.FIXED) },
-                            icon = { Icon(Icons.Rounded.Repeat, contentDescription = null) },
-                            label = { Text("固定") }
                         )
                         Button(
                             onClick = { addEntry() },
@@ -727,16 +721,8 @@ internal fun LedgerAppRoot(
                         }
                         NavigationBarItem(
                             colors = tabColors,
-                            selected = false,
-                            enabled = false,
-                            onClick = {},
-                            icon = { Icon(Icons.Rounded.GridView, contentDescription = null) },
-                            label = { Text("更多") }
-                        )
-                        NavigationBarItem(
-                            colors = tabColors,
                             selected = currentRoute == Routes.STATS,
-                            onClick = { openTab(Routes.STATS) },
+                            onClick = { openFromHome(Routes.STATS) },
                             icon = { Icon(Icons.Rounded.Insights, contentDescription = null) },
                             label = { Text("统计") }
                         )
@@ -794,7 +780,7 @@ internal fun LedgerAppRoot(
                 )
             }
 
-            val bottomNavBarHeight = if (isTopLevelRoute) 80.dp else 0.dp
+            val bottomNavBarHeight = if (showBottomBar) 80.dp else 0.dp
             SnackbarHost(
                 hostState = appSnackbarHostState,
                 modifier = Modifier
@@ -803,7 +789,7 @@ internal fun LedgerAppRoot(
                     .padding(bottom = bottomNavBarHeight)
                     .consumeWindowInsets(PaddingValues(bottom = bottomNavBarHeight))
                     .imePadding()
-                    .padding(bottom = if (isTopLevelRoute) 8.dp else 16.dp)
+                    .padding(bottom = if (showBottomBar) 8.dp else 16.dp)
             )
         }
     }
