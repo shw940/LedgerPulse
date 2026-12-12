@@ -6,17 +6,17 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,25 +29,31 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PieChartOutline
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,8 +86,10 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.solstice.ledger.core.design.AnimatedMoneyText
 import com.solstice.ledger.core.design.DirectionalSlideContent
@@ -92,6 +100,7 @@ import com.solstice.ledger.core.design.theme.LedgerSemanticColors
 import com.solstice.ledger.core.model.Expense
 import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.model.TransactionType
+import com.solstice.ledger.feature.home.MonthPickerSheet
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -145,6 +154,7 @@ fun StatsScreen(
     onSelectMonth: (YearMonth) -> Unit,
     expenses: List<Expense>,
     onExpenseClick: (Long) -> Unit,
+    onAddExpense: (TransactionType) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val today = LocalDate.now()
@@ -161,6 +171,7 @@ fun StatsScreen(
     var preferredCurrency by remember { mutableStateOf("CNY") }
     var showCurrencyMenu by remember { mutableStateOf(false) }
     var showTypeMenu by remember { mutableStateOf(false) }
+    var showMonthPicker by remember { mutableStateOf(false) }
 
     var trendMode by remember { mutableStateOf(TrendChartMode.LINE) }
     var selectedBucketIdx by remember { mutableStateOf<Int?>(null) }
@@ -314,27 +325,11 @@ fun StatsScreen(
         label = "typeMenuArrow"
     )
 
-    val onPrevPeriod: () -> Unit = {
+    fun selectPeriod(offset: Int) {
         when (periodType) {
-            StatsPeriodType.WEEK -> weekOffset -= 1
-            StatsPeriodType.MONTH -> onSelectMonth(selectedMonth.minusMonths(1))
-            StatsPeriodType.YEAR -> yearOffset -= 1
-        }
-    }
-    val onNextPeriod: () -> Unit = {
-        when (periodType) {
-            StatsPeriodType.WEEK -> if (weekOffset < 0) weekOffset += 1
-            StatsPeriodType.MONTH -> if (selectedMonth.isBefore(currentMonth)) {
-                onSelectMonth(selectedMonth.plusMonths(1))
-            }
-            StatsPeriodType.YEAR -> if (yearOffset < 0) yearOffset += 1
-        }
-    }
-    val onReturnCurrent: () -> Unit = {
-        when (periodType) {
-            StatsPeriodType.WEEK -> weekOffset = 0
-            StatsPeriodType.MONTH -> onSelectMonth(currentMonth)
-            StatsPeriodType.YEAR -> yearOffset = 0
+            StatsPeriodType.WEEK -> weekOffset = offset
+            StatsPeriodType.MONTH -> onSelectMonth(currentMonth.plusMonths(offset.toLong()))
+            StatsPeriodType.YEAR -> yearOffset = offset
         }
     }
 
@@ -358,11 +353,18 @@ fun StatsScreen(
                         enter = fadeIn(LedgerMotion.fadeSpec()) + expandHorizontally(LedgerMotion.enterSpec()),
                         exit = fadeOut(LedgerMotion.fadeSpec()) + shrinkHorizontally(LedgerMotion.exitSpec())
                     ) {
-                        TextButton(
-                            onClick = onReturnCurrent,
-                            contentPadding = PaddingValues(horizontal = 8.dp)
-                        ) {
-                            Text("回本期", style = MaterialTheme.typography.labelLarge)
+                        val returnLabel = if (periodType == StatsPeriodType.YEAR) "回到今年" else "回${periodType.currentLabel}"
+                        if (summary.availableCurrencies.size > 1 || LocalDensity.current.fontScale > 1.4f) {
+                            IconButton(onClick = { selectPeriod(0) }) {
+                                Icon(Icons.Rounded.Today, contentDescription = returnLabel, tint = colorScheme.primary)
+                            }
+                        } else {
+                            TextButton(
+                                onClick = { selectPeriod(0) },
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) {
+                                Text(returnLabel, style = MaterialTheme.typography.labelLarge)
+                            }
                         }
                     }
 
@@ -473,15 +475,14 @@ fun StatsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // 顶栏下方合并单行控制条：左侧 ‹ 2026年12月 ›（方向滑入），右侧紧凑 周 / 月 / 年 分段切换
             StatsPeriodControlBar(
                 periodType = periodType,
                 activeOffset = activeOffset,
                 today = today,
-                canGoNext = activeOffset < 0,
                 dividerAlphaProvider = dividerAlphaProvider,
-                onPrev = onPrevPeriod,
-                onNext = onNextPeriod,
+                onPrev = { selectPeriod(activeOffset - 1) },
+                onNext = { selectPeriod(activeOffset + 1) },
+                onPickMonth = { showMonthPicker = true },
                 onPeriodTypeChange = { target ->
                     if (periodType != target) {
                         periodType = target
@@ -534,7 +535,17 @@ fun StatsScreen(
                 val frameCategoryColors = frame.categoryColorMap
 
                 if (frameSummary.expenseCount == 0) {
-                    StatsEmptyState(transactionType = frame.transactionType)
+                    val latestOffset = remember(expenses, frame.periodType, frame.transactionType, today) {
+                        ExpenseAnalytics.latestPeriodOffset(expenses, frame.periodType, frame.transactionType, today)
+                    }
+                    StatsEmptyState(
+                        summary = frameSummary,
+                        latestPeriod = latestOffset?.let { ExpenseAnalytics.periodLabel(frame.periodType, it, today) },
+                        onAction = {
+                            if (latestOffset != null) selectPeriod(latestOffset)
+                            else onAddExpense(frame.transactionType)
+                        }
+                    )
                 } else {
                     val topMerchants = remember(frameMerchants) { frameMerchants.take(15) }
                     val supportsSortToggle = rankingDimension == RankingDimension.CATEGORY ||
@@ -970,6 +981,15 @@ fun StatsScreen(
         }
     }
 
+    if (showMonthPicker) {
+        MonthPickerSheet(
+            selected = selectedMonth,
+            maxMonth = currentMonth,
+            onSelect = onSelectMonth,
+            onDismiss = { showMonthPicker = false }
+        )
+    }
+
     val currentDrill = drillDown
     if (currentDrill != null) {
         ModalBottomSheet(onDismissRequest = { drillDown = null }) {
@@ -1013,14 +1033,14 @@ private fun StatsPeriodControlBar(
     periodType: StatsPeriodType,
     activeOffset: Int,
     today: LocalDate,
-    canGoNext: Boolean,
     dividerAlphaProvider: () -> Float,
     onPrev: () -> Unit,
     onNext: () -> Unit,
+    onPickMonth: () -> Unit,
     onPeriodTypeChange: (StatsPeriodType) -> Unit
 ) {
-    val dividerColor = MaterialTheme.colorScheme.outlineVariant
-    Row(
+    val scheme = MaterialTheme.colorScheme
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .drawBehind {
@@ -1029,113 +1049,164 @@ private fun StatsPeriodControlBar(
                     val strokeWidth = 0.5.dp.toPx()
                     val y = size.height - strokeWidth / 2f
                     drawLine(
-                        color = dividerColor.copy(alpha = alpha),
+                        color = scheme.outlineVariant.copy(alpha = alpha),
                         start = Offset(0f, y),
                         end = Offset(size.width, y),
                         strokeWidth = strokeWidth
                     )
                 }
             }
-            .padding(start = 4.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+            .padding(top = 4.dp)
     ) {
+        // 保留完整的 48dp 点击区，选中底色略微内收。
+        Row(
+            modifier = Modifier
+                .padding(horizontal = 16.dp)
+                .fillMaxWidth()
+                .clip(CircleShape)
+                .background(scheme.surfaceContainerHighest)
+                .selectableGroup()
+        ) {
+            StatsPeriodType.entries.forEach { type ->
+                val selected = type == periodType
+                val background by animateColorAsState(
+                    targetValue = if (selected) scheme.surfaceContainer else Color.Transparent,
+                    animationSpec = LedgerMotion.fadeSpec(),
+                    label = "periodSelection"
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .selectable(selected = selected, role = Role.Tab, onClick = { onPeriodTypeChange(type) })
+                        .padding(4.dp)
+                        .background(background, CircleShape)
+                        .heightIn(min = 40.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = type.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (selected) scheme.primary else scheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // 日期独占一行，极窄屏或大字体时允许周区间自然换行。
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp)
         ) {
             IconButton(onClick = onPrev) {
                 Icon(
                     imageVector = Icons.Rounded.ChevronLeft,
-                    contentDescription = "上一周期",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    contentDescription = "上一${periodType.label}",
+                    tint = scheme.onSurfaceVariant
                 )
             }
             DirectionalSlideContent(
                 target = PeriodNavKey(periodType = periodType, offset = activeOffset),
                 modifier = Modifier.weight(1f)
             ) { key ->
-                Text(
-                    text = ExpenseAnalytics.periodLabel(key.periodType, key.offset, today = today),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Start,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                val month = key.periodType == StatsPeriodType.MONTH
+                val action = if (month) {
+                    Modifier.clip(CircleShape)
+                        .clickable(role = Role.Button, onClickLabel = "选择月份", onClick = onPickMonth)
+                } else Modifier
+                Row(
+                    modifier = Modifier.fillMaxWidth().then(action).heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = ExpenseAnalytics.periodLabel(key.periodType, key.offset, today = today),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = scheme.onSurface,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (month) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 2.dp).size(18.dp)
+                        )
+                    }
+                }
             }
+            val canGoNext = activeOffset < 0
             IconButton(
                 onClick = onNext,
                 enabled = canGoNext
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = "下一周期",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                    contentDescription = "下一${periodType.label}",
+                    tint = scheme.onSurfaceVariant.copy(
                         alpha = if (canGoNext) 1f else 0.32f
                     )
                 )
-            }
-        }
-
-        Spacer(Modifier.width(4.dp))
-
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.wrapContentWidth()) {
-            StatsPeriodType.entries.forEachIndexed { idx, type ->
-                SegmentedButton(
-                    selected = periodType == type,
-                    onClick = { onPeriodTypeChange(type) },
-                    shape = SegmentedButtonDefaults.itemShape(
-                        index = idx,
-                        count = StatsPeriodType.entries.size
-                    ),
-                    modifier = Modifier.widthIn(min = 48.dp),
-                    icon = {}
-                ) {
-                    Text(
-                        text = type.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
             }
         }
     }
 }
 
 @Composable
-private fun StatsEmptyState(transactionType: TransactionType) {
-    Box(
+private fun StatsEmptyState(
+    summary: PeriodStatsSummary,
+    latestPeriod: String?,
+    onAction: () -> Unit
+) {
+    val type = summary.transactionType.label
+    val period = if (summary.isCurrentPeriod) summary.periodType.currentLabel else "该${summary.periodType.label}"
+    val scheme = MaterialTheme.colorScheme
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp),
-        contentAlignment = Alignment.Center
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        Box(
+            modifier = Modifier.size(64.dp).background(scheme.primaryContainer, CircleShape),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PieChartOutline,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(26.dp)
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.PieChartOutline,
+                contentDescription = null,
+                tint = scheme.primary,
+                modifier = Modifier.size(32.dp)
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = "${period}暂无${type}",
+            style = MaterialTheme.typography.titleMedium,
+            color = scheme.onSurface,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = if (latestPeriod != null) "最近一笔${type}在 $latestPeriod" else "记账后可查看${type}趋势和分类占比",
+            style = MaterialTheme.typography.bodyMedium,
+            color = scheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(16.dp))
+        FilledTonalButton(onClick = onAction) {
+            Icon(
+                imageVector = if (latestPeriod != null) Icons.Rounded.History else Icons.Rounded.Add,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
             Text(
-                text = "当前周期暂无${transactionType.label}",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = if (latestPeriod != null) "查看最近一期" else "记一笔${type}",
+                textAlign = TextAlign.Center
             )
         }
     }
@@ -1147,12 +1218,22 @@ private fun HeroTotalAmountText(
     currency: String,
     colorProvider: () -> Color
 ) {
-    AnimatedMoneyText(
-        amountMinor = amountMinor,
-        currency = currency,
-        style = MaterialTheme.typography.displaySmall,
-        color = colorProvider()
-    )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // 按最终金额选字阶，滚动数字时保持字号稳定。
+        val amount = MoneyFormatters.formatAmount(amountMinor, currency)
+        val measurer = rememberTextMeasurer()
+        val type = MaterialTheme.typography
+        val style = listOf(type.displaySmall, type.headlineMedium, type.titleLarge)
+            .firstOrNull { measurer.measure(amount, it).size.width <= constraints.maxWidth }
+            ?: type.titleMedium
+        AnimatedMoneyText(
+            amountMinor = amountMinor,
+            currency = currency,
+            style = style,
+            color = colorProvider(),
+            modifier = Modifier.horizontalScroll(rememberScrollState())
+        )
+    }
 }
 
 @Composable
@@ -1194,30 +1275,31 @@ private fun StatsHeroSummaryCard(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "总${transactionType.label}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                HeroTotalAmountText(
-                    amountMinor = summary.totalMinor,
-                    currency = summary.currency,
-                    colorProvider = amountColorProvider
-                )
-                AnimatedVisibility(
-                    visible = deltaText != null,
-                    enter = fadeIn(LedgerMotion.fadeSpec()) + expandVertically(LedgerMotion.enterSpec()),
-                    exit = fadeOut(LedgerMotion.fadeSpec()) + shrinkVertically(LedgerMotion.exitSpec())
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    Text(
+                        text = "总${transactionType.label}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     if (deltaText != null) {
                         Text(
                             text = deltaText,
                             style = MaterialTheme.typography.labelMedium,
                             color = deltaColor,
-                            modifier = Modifier.padding(top = 2.dp)
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f).padding(start = 8.dp)
                         )
                     }
                 }
+                HeroTotalAmountText(
+                    amountMinor = summary.totalMinor,
+                    currency = summary.currency,
+                    colorProvider = amountColorProvider
+                )
             }
 
             HorizontalDivider(
@@ -1225,93 +1307,96 @@ private fun StatsHeroSummaryCard(
                 color = MaterialTheme.colorScheme.outlineVariant
             )
 
-            // 3 个并排小指标（日均 / 笔数 / 最大一笔），无卡片套卡片，细竖线分隔
-            val maxExpense = summary.maxExpense
+            HeroMetrics(summary, onMaxExpenseClick)
+        }
+    }
+}
+
+private data class HeroMetric(val label: String, val value: String, val onClick: (() -> Unit)? = null)
+
+@Composable
+private fun HeroMetrics(summary: PeriodStatsSummary, onMaxExpenseClick: (Long) -> Unit) {
+    val maxExpense = summary.maxExpense
+    val metrics = listOf(
+        HeroMetric("日均", MoneyFormatters.formatAmount(summary.dailyAverageMinor, summary.currency)),
+        HeroMetric("笔数", "${summary.expenseCount} 笔"),
+        HeroMetric(
+            label = if (maxExpense != null) "最大一笔 ›" else "最大一笔",
+            value = maxExpense?.let { MoneyFormatters.formatAmount(it.amountMinor, summary.currency) } ?: "—",
+            onClick = maxExpense?.let { exp -> { onMaxExpenseClick(exp.id) } }
+        )
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // 使用实际字宽判断能否并排，大字号或长金额改为逐行显示。
+        val measurer = rememberTextMeasurer()
+        val type = MaterialTheme.typography
+        val contentWidth = metrics.sumOf {
+            maxOf(
+                measurer.measure(it.label, type.labelMedium).size.width,
+                measurer.measure(it.value, type.titleMedium).size.width
+            )
+        }
+        val spacing = 8.dp
+        val divider = 0.5.dp
+        val gapsWidth = with(LocalDensity.current) {
+            (spacing * 2 + divider).roundToPx() * (metrics.size - 1)
+        }
+        if (contentWidth + gapsWidth <= constraints.maxWidth) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                HeroCompactMetric(
-                    label = "日均",
-                    value = MoneyFormatters.formatAmount(summary.dailyAverageMinor, summary.currency),
-                    onClick = null,
-                    modifier = Modifier.weight(1f)
-                )
-                MetricVerticalDivider()
-                HeroCompactMetric(
-                    label = "笔数",
-                    value = "${summary.expenseCount} 笔",
-                    onClick = null,
-                    modifier = Modifier.weight(0.82f)
-                )
-                MetricVerticalDivider()
-                HeroCompactMetric(
-                    label = if (maxExpense != null) "最大一笔 ›" else "最大一笔",
-                    value = maxExpense?.let {
-                        MoneyFormatters.formatAmount(it.amountMinor, summary.currency)
-                    } ?: "—",
-                    onClick = maxExpense?.let { exp -> { onMaxExpenseClick(exp.id) } },
-                    modifier = Modifier.weight(1f)
-                )
+                metrics.forEachIndexed { index, metric ->
+                    if (index > 0) {
+                        Box(Modifier.width(divider).height(28.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                    }
+                    HeroMetricItem(metric, inline = false)
+                }
+            }
+        } else {
+            Column {
+                metrics.forEach { HeroMetricItem(it, inline = true) }
             }
         }
     }
 }
 
 @Composable
-private fun MetricVerticalDivider() {
-    Box(
-        modifier = Modifier
-            .padding(horizontal = 8.dp)
-            .width(0.5.dp)
-            .height(28.dp)
-            .background(MaterialTheme.colorScheme.outlineVariant)
-    )
-}
-
-@Composable
-private fun HeroCompactMetric(
-    label: String,
-    value: String,
-    onClick: (() -> Unit)?,
-    modifier: Modifier = Modifier
-) {
+private fun HeroMetricItem(metric: HeroMetric, inline: Boolean) {
     val interactionSource = remember { MutableInteractionSource() }
-    val clickableMod = if (onClick != null) {
+    val clickableMod = if (metric.onClick != null) {
         Modifier
             .clip(MaterialTheme.shapes.small)
             .pressScaleEffect(interactionSource, pressedScale = 0.96f)
             .clickable(
                 interactionSource = interactionSource,
                 indication = ripple(),
-                onClick = onClick
+                onClick = metric.onClick
             )
-            .padding(horizontal = 4.dp, vertical = 4.dp)
-    } else {
-        Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-    }
+    } else Modifier
 
-    Column(
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .then(clickableMod),
-        verticalArrangement = Arrangement.Center
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+    val modifier = Modifier.heightIn(min = 48.dp).then(clickableMod).padding(vertical = 4.dp)
+    val label: @Composable () -> Unit = {
+        Text(metric.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (inline) {
+        Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            label()
+            Spacer(Modifier.width(8.dp))
+            Text(
+                metric.value,
+                style = MaterialTheme.typography.titleMedium,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    } else {
+        Column(modifier, verticalArrangement = Arrangement.Center) {
+            label()
+            Spacer(Modifier.height(2.dp))
+            Text(metric.value, style = MaterialTheme.typography.titleMedium)
+        }
     }
 }
 
@@ -1362,13 +1447,13 @@ private fun StatsTrendSection(
         ) {
             Text(
                 text = when {
-                    effectiveMode == TrendChartMode.HEATMAP -> "本月${transactionType.label}热力"
-                    periodType == StatsPeriodType.WEEK -> "每日${transactionType.label}趋势"
-                    periodType == StatsPeriodType.MONTH -> "本月${transactionType.label}趋势"
-                    else -> "月度${transactionType.label}趋势"
+                    effectiveMode == TrendChartMode.HEATMAP -> "${transactionType.label}热力图"
+                    periodType == StatsPeriodType.YEAR -> "月度${transactionType.label}趋势"
+                    else -> "每日${transactionType.label}趋势"
                 },
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f)
             )
 
             // 轻量图标按钮切换趋势视图（无冗余大药丸）

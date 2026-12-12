@@ -71,9 +71,10 @@ internal sealed interface CaptureFlowEvent {
 
 internal class CaptureDraftViewModel private constructor(
     private val appContext: Context,
-    private val recognizeScreenshots: suspend (List<ImagePayload>) -> ExtractedTransaction
+    private val recognizeScreenshots: suspend (List<ImagePayload>) -> ExtractedTransaction,
+    initialType: TransactionType
 ) : ViewModel() {
-    private val mutableState = MutableStateFlow(CaptureEntryUiState())
+    private val mutableState = MutableStateFlow(CaptureEntryUiState(transactionType = initialType))
     val uiState: StateFlow<CaptureEntryUiState> = mutableState.asStateFlow()
 
     private val eventChannel = Channel<CaptureFlowEvent>(Channel.BUFFERED)
@@ -222,11 +223,12 @@ internal class CaptureDraftViewModel private constructor(
     companion object {
         fun factory(
             appContext: Context,
-            recognizeScreenshots: suspend (List<ImagePayload>) -> ExtractedTransaction
+            recognizeScreenshots: suspend (List<ImagePayload>) -> ExtractedTransaction,
+            initialType: TransactionType = TransactionType.EXPENSE
         ): ViewModelProvider.Factory {
             val application = appContext.applicationContext
             return viewModelFactory {
-                initializer { CaptureDraftViewModel(application, recognizeScreenshots) }
+                initializer { CaptureDraftViewModel(application, recognizeScreenshots, initialType) }
             }
         }
     }

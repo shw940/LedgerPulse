@@ -305,6 +305,38 @@ class ExpenseAnalyticsAndSearchTest {
     }
 
     @Test
+    fun `week navigation distinguishes past years and both years of a New Year week`() {
+        val today = LocalDate.of(2026, 1, 1)
+        val newYearWeek = ExpenseAnalytics.compute(emptyList(), StatsPeriodType.WEEK, 0, today = today, zone = zone)
+        assertEquals("2025/12/29 – 2026/1/4", newYearWeek.periodLabel)
+        assertEquals(newYearWeek.periodLabel, ExpenseAnalytics.periodLabel(StatsPeriodType.WEEK, 0, today, zone))
+        assertEquals("2025/12/22 – 12/28", ExpenseAnalytics.periodLabel(StatsPeriodType.WEEK, -1, today, zone))
+        assertEquals("2025年12月", ExpenseAnalytics.periodLabel(StatsPeriodType.MONTH, -1, today, zone))
+        assertEquals("2025年", ExpenseAnalytics.periodLabel(StatsPeriodType.YEAR, -1, today, zone))
+    }
+
+    @Test
+    fun `latest period shortcut matches type and local calendar boundaries and skips future dates`() {
+        val today = LocalDate.of(2026, 1, 5) // 周一
+        val expense = expenseAt(1, LocalDate.of(2025, 12, 31), 1000, "车站", "交通", "", currency = "USD")
+        val income = expenseAt(2, today, 5000, "公司", "工资", "").copy(
+            transactionType = TransactionType.INCOME,
+            occurredAt = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        )
+        val future = expense.copy(id = 3, occurredAt = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
+        val older = expense.copy(id = 4, occurredAt = today.minusYears(2).atStartOfDay(zone).toInstant().toEpochMilli())
+        val records = listOf(income, future, expense, older)
+        StatsPeriodType.entries.forEach { period ->
+            val offset = ExpenseAnalytics.latestPeriodOffset(records, period, TransactionType.EXPENSE, today, zone)
+            assertEquals(-1, offset)
+            val target = ExpenseAnalytics.compute(records, period, requireNotNull(offset), today = today, zone = zone)
+            assertEquals(expense, target.maxExpense)
+            assertEquals(0, ExpenseAnalytics.latestPeriodOffset(records, period, TransactionType.INCOME, today, zone))
+            assertNull(ExpenseAnalytics.latestPeriodOffset(listOf(income, future), period, TransactionType.EXPENSE, today, zone))
+        }
+    }
+
+    @Test
     fun `daily average uses elapsed days for current period and full length for history, trend average matches it`() {
         val today = LocalDate.of(2026, 12, 10)
         val expenses = listOf(

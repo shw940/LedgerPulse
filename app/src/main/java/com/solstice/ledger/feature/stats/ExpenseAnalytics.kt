@@ -13,10 +13,10 @@ import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
-enum class StatsPeriodType(val label: String) {
-    WEEK("周"),
-    MONTH("月"),
-    YEAR("年")
+enum class StatsPeriodType(val label: String, val currentLabel: String) {
+    WEEK("周", "本周"),
+    MONTH("月", "本月"),
+    YEAR("年", "今年")
 }
 
 @Immutable
@@ -142,6 +142,7 @@ data class AnnualLedgerReport(
 object ExpenseAnalytics {
 
     private val shortDateFmt = DateTimeFormatter.ofPattern("M/d", Locale.CHINA)
+    private val fullDateFmt = DateTimeFormatter.ofPattern("yyyy/M/d", Locale.CHINA)
     private val monthDayFmt = DateTimeFormatter.ofPattern("M月d日", Locale.CHINA)
     private val weekDayNames = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
@@ -332,6 +333,28 @@ object ExpenseAnalytics {
         zone: ZoneId = ZoneId.systemDefault()
     ): String = buildWindow(periodType, offset, today, zone).label
 
+    /** 空态跳转沿用当前收支类型和周期粒度，各币种都没有记录时才会进入空态。 */
+    fun latestPeriodOffset(
+        allExpenses: List<Expense>,
+        periodType: StatsPeriodType,
+        transactionType: TransactionType,
+        today: LocalDate = LocalDate.now(),
+        zone: ZoneId = ZoneId.systemDefault()
+    ): Int? {
+        val tomorrow = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val latest = allExpenses.asSequence()
+            .filter { it.transactionType == transactionType && it.occurredAt < tomorrow }
+            .maxOfOrNull { it.occurredAt } ?: return null
+        val date = Instant.ofEpochMilli(latest).atZone(zone).toLocalDate()
+        return when (periodType) {
+            StatsPeriodType.WEEK -> ChronoUnit.WEEKS.between(
+                today.with(DayOfWeek.MONDAY), date.with(DayOfWeek.MONDAY)
+            ).toInt()
+            StatsPeriodType.MONTH -> ChronoUnit.MONTHS.between(YearMonth.from(today), YearMonth.from(date)).toInt()
+            StatsPeriodType.YEAR -> date.year - today.year
+        }
+    }
+
     /**
      * 计算给定月份在「周」视图下的默认锚定周偏移量：
      * - 若为当前月（或未来月），返回 0（本周）；
@@ -444,7 +467,10 @@ object ExpenseAnalytics {
                 val endExcl = start.plusWeeks(1)
                 val prevStart = start.minusWeeks(1)
                 val endIncl = endExcl.minusDays(1)
-                val label = "${start.format(shortDateFmt)} – ${endIncl.format(shortDateFmt)}"
+                val crossYear = start.year != endIncl.year
+                val startFmt = if (crossYear || start.year != today.year) fullDateFmt else shortDateFmt
+                val endFmt = if (crossYear) fullDateFmt else shortDateFmt
+                val label = "${start.format(startFmt)} – ${endIncl.format(endFmt)}"
                 val elapsed = computeElapsedDays(start, endExcl, today)
                 PeriodWindow(
                     startDate = start,

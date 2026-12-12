@@ -54,6 +54,7 @@ import com.solstice.ledger.core.design.PermissionChecklistSheet
 import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.core.model.AppUpdateUiState
 import com.solstice.ledger.core.model.MoneyFormatters
+import com.solstice.ledger.core.model.TransactionType
 import com.solstice.ledger.core.store.SettingsRepository
 import com.solstice.ledger.feature.detail.CreateExpenseConfirmScreen
 import com.solstice.ledger.feature.detail.ExpenseDetailScreen
@@ -98,13 +99,14 @@ private object Routes {
     const val SEARCH = "search"
     const val BATCH_IMPORT = "batch_import"
     const val DETAIL = "detail/{expenseId}"
-    const val ADD = "add?autoPick={autoPick}"
+    const val ADD = "add?autoPick={autoPick}&type={type}"
     const val CREATE_CONFIRM = "create_confirm"
 
     val TOP_LEVEL = setOf(HOME, STATS, SETTINGS)
 
     fun detail(expenseId: Long) = "detail/$expenseId"
-    fun add(autoPick: Boolean = false) = "add?autoPick=$autoPick"
+    fun add(autoPick: Boolean = false, type: TransactionType = TransactionType.EXPENSE) =
+        "add?autoPick=$autoPick&type=${type.name}"
 }
 
 @Composable
@@ -365,6 +367,7 @@ internal fun LedgerAppRoot(
                             onSelectMonth = shellViewModel::selectMonth,
                             expenses = expenses,
                             onExpenseClick = { id -> navController.navigate(Routes.detail(id)) },
+                            onAddExpense = { type -> navController.navigate(Routes.add(type = type)) },
                             modifier = topLevelModifier
                         )
                     }
@@ -580,13 +583,21 @@ internal fun LedgerAppRoot(
                             navArgument("autoPick") {
                                 type = NavType.BoolType
                                 defaultValue = false
+                            },
+                            navArgument("type") {
+                                type = NavType.StringType
+                                defaultValue = TransactionType.EXPENSE.name
                             }
                         )
                     ) { entry ->
                         val autoPick = entry.arguments?.getBoolean("autoPick") ?: false
                         val captureViewModel: CaptureDraftViewModel = viewModel(
                             viewModelStoreOwner = entry,
-                            factory = CaptureDraftViewModel.factory(context.applicationContext, app.expenseAiAssist::extractFromScreenshots)
+                            factory = CaptureDraftViewModel.factory(
+                                context.applicationContext,
+                                app.expenseAiAssist::extractFromScreenshots,
+                                initialType = TransactionType.fromName(entry.arguments?.getString("type"))
+                            )
                         )
                         AddExpenseScreen(
                             viewModel = captureViewModel,
