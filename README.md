@@ -17,7 +17,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/images/ledger-dark.png">
-    <img src="./docs/images/ledger.png" width="31%" alt="明细页，展示月度收支、预算进度和每日账单">
+    <img src="./docs/images/ledger.png" width="31%" alt="明细页，展示月度收支、预算进度、支出热力日历和当天账单">
   </picture>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/images/trends-dark.png">
@@ -29,7 +29,7 @@
   </picture>
 </p>
 <p align="center">
-  <sub>明细 · 支出趋势 · 分类详情　｜　<a href="https://github.com/shw940/LedgerPulse/releases/tag/v1.5.0">v1.5.0</a> 示例账本</sub>
+  <sub>明细 · 支出趋势 · 分类详情　｜　<a href="https://github.com/shw940/LedgerPulse/releases/tag/v1.6.0">v1.6.0</a> 示例账本</sub>
 </p>
 
 ## 快速上手
@@ -38,7 +38,7 @@
 
 ### 手动记账
 
-手动记账、明细和统计都可离线使用。首次启动可跳过模型配置和通知授权。以下步骤适用于当前源码，v1.5.0 使用底部快记。
+手动记账、明细和统计都可离线使用。首次启动可跳过模型配置和通知授权。
 
 1. 点 **记一笔**，选支出或收入，输入金额。可切换币种、修改时间或用计算器做加减法。
 2. 点 **请选择分类**，选大类后再选子类，或点「仅选」保留大类。商户和备注可留空。
@@ -103,7 +103,7 @@ cd LedgerPulse
 ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-如需构建示例截图对应的版本，构建前运行 `git switch --detach v1.5.0`。
+如需构建示例截图对应的版本，构建前运行 `git switch --detach v1.6.0`。
 
 调试包位于 `app/build/outputs/apk/debug/app-debug.apk`。Windows 下请将 `./gradlew` 换成 `gradlew.bat`。
 
