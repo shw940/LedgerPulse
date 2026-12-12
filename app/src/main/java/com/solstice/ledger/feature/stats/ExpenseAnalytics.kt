@@ -347,13 +347,14 @@ object ExpenseAnalytics {
             .maxOfOrNull { it.occurredAt } ?: return null
         val date = Instant.ofEpochMilli(latest).atZone(zone).toLocalDate()
         return when (periodType) {
-            StatsPeriodType.WEEK -> ChronoUnit.WEEKS.between(
-                today.with(DayOfWeek.MONDAY), date.with(DayOfWeek.MONDAY)
-            ).toInt()
+            StatsPeriodType.WEEK -> weekOffsetForDate(date, today)
             StatsPeriodType.MONTH -> ChronoUnit.MONTHS.between(YearMonth.from(today), YearMonth.from(date)).toInt()
             StatsPeriodType.YEAR -> date.year - today.year
         }
     }
+
+    internal fun weekOffsetForDate(date: LocalDate, today: LocalDate): Int =
+        ChronoUnit.WEEKS.between(today.with(DayOfWeek.MONDAY), date.with(DayOfWeek.MONDAY)).toInt()
 
     /**
      * 计算给定月份在「周」视图下的默认锚定周偏移量：
@@ -366,10 +367,8 @@ object ExpenseAnalytics {
     ): Int {
         val currentMonth = YearMonth.from(today)
         if (!month.isBefore(currentMonth)) return 0
-        val baseMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
         val lastSundayInMonth = month.atEndOfMonth().with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
-        val targetMonday = lastSundayInMonth.minusDays(6)
-        return ChronoUnit.WEEKS.between(baseMonday, targetMonday).toInt()
+        return weekOffsetForDate(lastSundayInMonth, today)
     }
 
     /**

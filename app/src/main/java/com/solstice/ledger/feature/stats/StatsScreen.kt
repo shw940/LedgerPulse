@@ -72,7 +72,6 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -93,6 +92,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.solstice.ledger.core.design.AnimatedMoneyText
 import com.solstice.ledger.core.design.DirectionalSlideContent
+import com.solstice.ledger.core.design.MonthPickerSheet
 import com.solstice.ledger.core.design.categoryAccentColors
 import com.solstice.ledger.core.design.pressScaleEffect
 import com.solstice.ledger.core.design.theme.LedgerMotion
@@ -100,12 +100,10 @@ import com.solstice.ledger.core.design.theme.LedgerSemanticColors
 import com.solstice.ledger.core.model.Expense
 import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.model.TransactionType
-import com.solstice.ledger.feature.home.MonthPickerSheet
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
-import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -162,16 +160,11 @@ fun StatsScreen(
 
     var transactionType by remember { mutableStateOf(TransactionType.EXPENSE) }
     var periodType by remember { mutableStateOf(StatsPeriodType.MONTH) }
-    var weekOffset by remember(selectedMonth) {
-        mutableIntStateOf(ExpenseAnalytics.defaultWeekOffsetForMonth(selectedMonth, today))
-    }
-    var yearOffset by remember(selectedMonth.year) {
-        mutableIntStateOf(selectedMonth.year - today.year)
-    }
+    val selection = remember(selectedMonth) { StatsPeriodSelection(selectedMonth, today) }
     var preferredCurrency by remember { mutableStateOf("CNY") }
     var showCurrencyMenu by remember { mutableStateOf(false) }
     var showTypeMenu by remember { mutableStateOf(false) }
-    var showMonthPicker by remember { mutableStateOf(false) }
+    var showPeriodPicker by remember { mutableStateOf(false) }
 
     var trendMode by remember { mutableStateOf(TrendChartMode.LINE) }
     var selectedBucketIdx by remember { mutableStateOf<Int?>(null) }
@@ -184,12 +177,7 @@ fun StatsScreen(
 
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
-    val monthOffset = ChronoUnit.MONTHS.between(currentMonth, selectedMonth).toInt()
-    val activeOffset = when (periodType) {
-        StatsPeriodType.WEEK -> weekOffset
-        StatsPeriodType.MONTH -> monthOffset
-        StatsPeriodType.YEAR -> yearOffset
-    }
+    val activeOffset = selection.offset(periodType, today)
 
     LaunchedEffect(activeOffset, transactionType, preferredCurrency) {
         selectedBucketIdx = null
@@ -208,7 +196,7 @@ fun StatsScreen(
         )
     }
 
-    val targetYear = today.year + yearOffset
+    val targetYear = selection.year
     val annualReport = remember(expenses, targetYear, summary.currency, periodType) {
         if (periodType == StatsPeriodType.YEAR) {
             ExpenseAnalytics.computeAnnualReport(
@@ -326,11 +314,7 @@ fun StatsScreen(
     )
 
     fun selectPeriod(offset: Int) {
-        when (periodType) {
-            StatsPeriodType.WEEK -> weekOffset = offset
-            StatsPeriodType.MONTH -> onSelectMonth(currentMonth.plusMonths(offset.toLong()))
-            StatsPeriodType.YEAR -> yearOffset = offset
-        }
+        selection.select(periodType, offset, today, onSelectMonth)
     }
 
     Scaffold(
@@ -482,7 +466,7 @@ fun StatsScreen(
                 dividerAlphaProvider = dividerAlphaProvider,
                 onPrev = { selectPeriod(activeOffset - 1) },
                 onNext = { selectPeriod(activeOffset + 1) },
-                onPickMonth = { showMonthPicker = true },
+                onPickPeriod = { showPeriodPicker = true },
                 onPeriodTypeChange = { target ->
                     if (periodType != target) {
                         periodType = target
@@ -491,15 +475,6 @@ fun StatsScreen(
                         selectedDonutIdx = null
                         if (target != StatsPeriodType.MONTH && trendMode == TrendChartMode.HEATMAP) {
                             trendMode = TrendChartMode.LINE
-                        }
-                        when (target) {
-                            StatsPeriodType.WEEK -> {
-                                weekOffset = ExpenseAnalytics.defaultWeekOffsetForMonth(selectedMonth, today)
-                            }
-                            StatsPeriodType.YEAR -> {
-                                yearOffset = selectedMonth.year - today.year
-                            }
-                            StatsPeriodType.MONTH -> Unit
                         }
                     }
                 }
@@ -981,13 +956,28 @@ fun StatsScreen(
         }
     }
 
-    if (showMonthPicker) {
-        MonthPickerSheet(
-            selected = selectedMonth,
-            maxMonth = currentMonth,
-            onSelect = onSelectMonth,
-            onDismiss = { showMonthPicker = false }
-        )
+    if (showPeriodPicker) {
+        val dismiss = { showPeriodPicker = false }
+        when (periodType) {
+            StatsPeriodType.WEEK -> WeekPickerSheet(
+                selected = selection.weekStart,
+                today = today,
+                onSelect = { selectPeriod(ExpenseAnalytics.weekOffsetForDate(it, today)) },
+                onDismiss = dismiss
+            )
+            StatsPeriodType.MONTH -> MonthPickerSheet(
+                selected = selectedMonth,
+                maxMonth = currentMonth,
+                onSelect = onSelectMonth,
+                onDismiss = dismiss
+            )
+            StatsPeriodType.YEAR -> YearPickerSheet(
+                selected = selection.year,
+                currentYear = today.year,
+                onSelect = { selectPeriod(it - today.year) },
+                onDismiss = dismiss
+            )
+        }
     }
 
     val currentDrill = drillDown
@@ -1036,7 +1026,7 @@ private fun StatsPeriodControlBar(
     dividerAlphaProvider: () -> Float,
     onPrev: () -> Unit,
     onNext: () -> Unit,
-    onPickMonth: () -> Unit,
+    onPickPeriod: () -> Unit,
     onPeriodTypeChange: (StatsPeriodType) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -1110,13 +1100,17 @@ private fun StatsPeriodControlBar(
                 target = PeriodNavKey(periodType = periodType, offset = activeOffset),
                 modifier = Modifier.weight(1f)
             ) { key ->
-                val month = key.periodType == StatsPeriodType.MONTH
-                val action = if (month) {
-                    Modifier.clip(CircleShape)
-                        .clickable(role = Role.Button, onClickLabel = "选择月份", onClick = onPickMonth)
-                } else Modifier
+                val pickerLabel = when (key.periodType) {
+                    StatsPeriodType.WEEK -> "选择周"
+                    StatsPeriodType.MONTH -> "选择月份"
+                    StatsPeriodType.YEAR -> "选择年份"
+                }
                 Row(
-                    modifier = Modifier.fillMaxWidth().then(action).heightIn(min = 48.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable(role = Role.Button, onClickLabel = pickerLabel, onClick = onPickPeriod)
+                        .heightIn(min = 48.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1127,14 +1121,12 @@ private fun StatsPeriodControlBar(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (month) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = scheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 2.dp).size(18.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 2.dp).size(18.dp)
+                    )
                 }
             }
             val canGoNext = activeOffset < 0
