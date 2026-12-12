@@ -3,14 +3,16 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- 状态栏与快捷磁贴小图标：呼应清记三层叠卡造型 -->
+    <!-- 通知与快捷磁贴使用加粗的明细线和单个票据切口。 -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M6.5,4 L17.5,4 Q19,4 19,5.5 L19,6.2 L5,6.2 L5,5.5 Q5,4 6.5,4 Z" />
+        android:pathData="M14,20.65 A9.4,9.4 0,1 1,19.6,16.1 Q18.4,15.25 16.9,15 A6.3,6.3 0,1 0,12.55,17.64 Z" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M8,9.75 H14.25 M8,13 H11.5" />
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M5.2,7.4 L18.8,7.4 Q20.2,7.4 20.2,8.8 L20.2,9.5 L3.8,9.5 L3.8,8.8 Q3.8,7.4 5.2,7.4 Z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M3,11.8 Q3,10.8 4,10.8 L8.2,10.8 C9.8,10.8 10.2,13.2 12,13.2 C13.8,13.2 14.2,10.8 15.8,10.8 L20,10.8 Q21,10.8 21,11.8 L21,17.5 Q21,20 18.5,20 L5.5,20 Q3,20 3,17.5 Z" />
+        android:pathData="M12.75,16.6 Q13.25,15.95 14.5,15.95 H15.9 C17.9,15.95 19,17.55 21.3,20.5 V22 L18.95,20.8 L16.65,22 C15.5,19.65 14,16.7 12.75,16.6 Z" />
 </vector>

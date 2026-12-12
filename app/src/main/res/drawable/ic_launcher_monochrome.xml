@@ -3,17 +3,16 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-
-    <!-- Android 13+ Material You 单色主题图标：三层叠卡负空间轮廓 -->
+    <!-- 系统只使用透明度，纸带两侧留空以区分轮廓。 -->
     <path
-        android:fillColor="#000000"
-        android:pathData="M35,30 L73,30 Q78,30 78,35 L30,35 Q30,30 35,30 Z" />
-
+        android:fillColor="#FFFFFF"
+        android:pathData="M59.2,73.8 A22.25,22.25 0,1 1,72.2,63.3 Q69.7,61.2 65.8,60.4 A15.25,15.25 0,1 0,56.2,67.35 Z" />
     <path
-        android:fillColor="#000000"
-        android:pathData="M33,38 L75,38 Q80.5,38 80.5,43 L27.5,43 Q27.5,38 33,38 Z" />
-
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.4"
+        android:strokeLineCap="round"
+        android:pathData="M44.5,48.5 H60.5 M44.5,56 H53.5" />
     <path
-        android:fillColor="#000000"
-        android:pathData="M26,49 Q26,46 29,46 L40,46 C46,46 47,52.5 54,52.5 C61,52.5 62,46 68,46 L79,46 Q82,46 82,49 L82,70 Q82,78 74,78 L34,78 Q26,78 26,70 Z" />
+        android:fillColor="#FFFFFF"
+        android:pathData="M55.7,64.5 Q56.85,63 59.5,63 H63.8 C68.15,63 70.65,66.7 75.65,73.1 Q76,73.55 76,74.1 V76.53 Q76,77.55 75.18,76.94 L72.35,74.76 L69.98,77.05 Q69.56,77.46 69.14,77.05 L66.8,74.76 L64.49,77.05 Q64.02,77.52 63.72,76.91 C60.8,70.72 57.9,65 55.7,64.5 Z" />
 </vector>

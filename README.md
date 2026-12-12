@@ -8,7 +8,7 @@
 </p>
 <p align="center">
   <a href="https://github.com/shw940/LedgerPulse/releases/latest"><strong>下载正式版</strong></a> ·
-  <a href="https://github.com/shw940/LedgerPulse/releases">查看测试版</a> ·
+  <a href="https://github.com/shw940/LedgerPulse/releases">所有版本</a> ·
   <a href="#快速上手">快速上手</a> ·
   <a href="#本地构建">本地构建</a> ·
   <a href="https://github.com/shw940/LedgerPulse/issues">问题反馈</a>
@@ -29,14 +29,14 @@
   </picture>
 </p>
 <p align="center">
-  <sub>明细 · 支出趋势 · 分类详情　｜　<a href="https://github.com/shw940/LedgerPulse/releases/tag/v1.5.0-beta.3">v1.5.0-beta.3</a> 示例账本</sub>
+  <sub>明细 · 支出趋势 · 分类详情　｜　<a href="https://github.com/shw940/LedgerPulse/releases/tag/v1.5.0">v1.5.0</a> 示例账本</sub>
 </p>
 
 ## 快速上手
 
 清记支持 **Android 8.0 及以上版本**。在 [Releases](https://github.com/shw940/LedgerPulse/releases) 中展开对应版本的 **Assets**，下载以 `.apk` 结尾的安装包。日常使用推荐[正式版](https://github.com/shw940/LedgerPulse/releases/latest)。
 
-> 以下操作以 [v1.5.0-beta.3 测试版](https://github.com/shw940/LedgerPulse/releases/tag/v1.5.0-beta.3) 为例。想试用底部快记和新版统计，可以在「设置 → 关于」开启「接收测试版」，再检查更新。
+> 底部快记和新版统计已在 [v1.5.0 正式版](https://github.com/shw940/LedgerPulse/releases/tag/v1.5.0) 上线。已有用户可在「设置 → 关于」检查更新，无需开启「接收测试版」。
 
 ### 先记一笔
 
@@ -98,7 +98,7 @@ git clone https://github.com/shw940/LedgerPulse.git
 cd LedgerPulse
 
 # 可选，取消下一行的注释即可构建截图对应的版本
-# git switch --detach v1.5.0-beta.3
+# git switch --detach v1.5.0
 
 # 运行单元测试和静态检查
 ./gradlew :app:testDebugUnitTest :app:lintDebug
