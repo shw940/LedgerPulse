@@ -59,6 +59,7 @@ internal fun QuickEntrySheet(
     onClearSharedImages: () -> Unit,
     onDismiss: () -> Unit,
     onDetails: () -> Unit,
+    onFixed: (PendingExpenseDraft) -> Unit,
     onSave: suspend (PendingExpenseDraft) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -189,6 +190,20 @@ internal fun QuickEntrySheet(
                 }
                 Spacer(Modifier.weight(1f))
                 if (type == TransactionType.EXPENSE) {
+                    if (!state.recognizedFromPhotos) {
+                        TextButton(onClick = {
+                            if (state.expression.endsWith('+') || state.expression.endsWith('-')) {
+                                error = "请补全算式"
+                            } else {
+                                viewModel.prepareManualOrEditedDraft(allowEmpty = true)?.let(onFixed)
+                            }
+                        }, enabled = !saving && !state.isRecognizing, contentPadding = PaddingValues(4.dp)) {
+                            Icon(Icons.Rounded.Repeat, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("固定支出")
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
                     TextButton(onClick = ::pickImages, enabled = !saving && !state.isRecognizing) {
                         Icon(Icons.Rounded.CropFree, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))

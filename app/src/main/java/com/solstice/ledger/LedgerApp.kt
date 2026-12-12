@@ -13,6 +13,7 @@ import com.solstice.ledger.core.log.AndroidLogSupport
 import com.solstice.ledger.core.log.AppLogger
 import com.solstice.ledger.core.log.RollingLogStore
 import com.solstice.ledger.core.store.LedgerDatabase
+import com.solstice.ledger.core.store.FixedExpenses
 import com.solstice.ledger.core.store.LedgerStore
 import com.solstice.ledger.core.store.RoomLedgerStore
 import com.solstice.ledger.core.store.SettingsRepository
@@ -45,6 +46,8 @@ class LedgerApp : Application() {
     lateinit var pipeline: TransactionPipeline
         private set
     lateinit var expenseManager: ExpenseManager
+        private set
+    lateinit var fixedExpenses: FixedExpenses
         private set
     lateinit var updateManager: AppUpdateManager
         private set
@@ -90,6 +93,7 @@ class LedgerApp : Application() {
             reminderScheduler = reminderScheduler
         )
 
+        fixedExpenses = FixedExpenses(db, pipeline)
         expenseManager = ExpenseManager(
             store = store,
             reminderScheduler = reminderScheduler

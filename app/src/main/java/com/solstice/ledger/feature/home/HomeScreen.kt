@@ -2,7 +2,6 @@ package com.solstice.ledger.feature.home
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -38,18 +37,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.rounded.Repeat
+import com.solstice.ledger.core.store.DueExpense
+import com.solstice.ledger.core.store.FixedSchedule
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
-import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -57,7 +59,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,9 +78,6 @@ import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -158,26 +156,6 @@ private sealed class InlineInboxItem {
     }
 }
 
-/** 流水区扁平条目：日分组头 + 逐行账单（每行独立 Lazy item，增删可单独做位移动画）。 */
-private sealed class DayEntry {
-    abstract val key: String
-
-    data class Header(
-        val date: LocalDate,
-        val expenseMinor: Long,
-        val incomeMinor: Long
-    ) : DayEntry() {
-        override val key: String = "day_$date"
-    }
-
-    data class Row(
-        val expense: Expense,
-        val isLast: Boolean
-    ) : DayEntry() {
-        override val key: String = "exp_${expense.id}"
-    }
-}
-
 private data class MonthSummary(
     val currency: String,
     val expenseMinor: Long,
@@ -219,7 +197,12 @@ private const val DELETE_THRESHOLD_FRACTION = 0.35f
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    selectedMonth: YearMonth,
+    selectedDate: LocalDate,
+    today: LocalDate,
+    onSelectDate: (LocalDate) -> Unit,
+    schedule: FixedSchedule,
+    onOpenFixed: () -> Unit,
+    onReviewFixed: (DueExpense) -> Unit,
     onSelectMonth: (YearMonth) -> Unit,
     recordedEvents: Flow<RecordedExpenseEvent>,
     expenses: List<Expense>,
@@ -241,10 +224,10 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
     isLoading: Boolean = false
 ) {
+    val selectedMonth = YearMonth.from(selectedDate)
     val latestMonth by rememberUpdatedState(selectedMonth)
     val latestOnSelectMonth by rememberUpdatedState(onSelectMonth)
-    val currentMonth = YearMonth.now()
-    val today = LocalDate.now()
+    val currentMonth = YearMonth.from(today)
 
     var showInbox by rememberSaveable { mutableStateOf(false) }
     var busyKey by remember { mutableStateOf<String?>(null) }
@@ -290,34 +273,21 @@ fun HomeScreen(
     LaunchedEffect(inboxItems.isEmpty()) {
         if (inboxItems.isEmpty()) showInbox = false
     }
-    val dayEntries = remember(monthExpenses, primaryCurrency) {
-        buildList {
-            monthExpenses
-                .groupBy { LedgerTimeFormatters.toLocalDate(it.occurredAt) }
-                .entries
-                .sortedByDescending { it.key }
-                .forEach { (date, dayList) ->
-                    var dayExpense = 0L
-                    var dayIncome = 0L
-                    for (item in dayList) {
-                        if (item.currency != primaryCurrency) continue
-                        if (item.transactionType == TransactionType.INCOME) dayIncome += item.amountMinor else dayExpense += item.amountMinor
-                    }
-                    add(DayEntry.Header(date, dayExpense, dayIncome))
-                    dayList.forEachIndexed { idx, e ->
-                        add(DayEntry.Row(e, isLast = idx == dayList.lastIndex))
-                    }
-                }
+    val byDay = remember(monthExpenses) { monthExpenses.groupBy { LedgerTimeFormatters.toLocalDate(it.occurredAt) } }
+    val dayExpenses = byDay[selectedDate].orEmpty()
+    val daySummary = remember(dayExpenses) { summarize(dayExpenses) }
+    val pendingFixed = remember(schedule, selectedMonth) { schedule.pending(selectedMonth) }
+    val fixedDates = remember(schedule, monthExpenses, pendingFixed) {
+        pendingFixed.mapTo(mutableSetOf()) { it.date }.apply {
+            monthExpenses.filter { it.id in schedule.posted }.forEach { add(LedgerTimeFormatters.toLocalDate(it.occurredAt)) }
         }
     }
-    val leadingItemCount = if (inboxItems.isEmpty()) 1 else 2
-
-    // 切换月份时列表回到顶部（返回本页恢复的滚动位置不受影响）
-    var lastMonthKey by rememberSaveable { mutableStateOf(selectedMonth.toString()) }
-    LaunchedEffect(selectedMonth) {
-        val key = selectedMonth.toString()
-        if (key != lastMonthKey) {
-            lastMonthKey = key
+    val dayPlans = pendingFixed.filter { it.date == selectedDate }
+    val leadingItemCount = if (inboxItems.isEmpty()) 2 else 3
+    var lastDay by rememberSaveable { mutableLongStateOf(selectedDate.toEpochDay()) }
+    LaunchedEffect(selectedDate) {
+        if (lastDay != selectedDate.toEpochDay()) {
+            lastDay = selectedDate.toEpochDay()
             listState.scrollToItem(0)
         }
     }
@@ -325,10 +295,7 @@ fun HomeScreen(
     // 记一笔回流：切到该账单所在月份 + 高亮 + Snackbar「已记录 −¥xx · 撤销」
     LaunchedEffect(recordedEvents) {
         recordedEvents.collect { event ->
-            val month = YearMonth.from(LedgerTimeFormatters.toLocalDate(event.occurredAt))
-            if (latestMonth != month) {
-                latestOnSelectMonth(month)
-            }
+            onSelectDate(LedgerTimeFormatters.toLocalDate(event.occurredAt))
             highlightId = event.expenseId
             scrollToId = event.expenseId
             snackbarHostState.currentSnackbarData?.dismiss()
@@ -346,9 +313,9 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(scrollToId, dayEntries, leadingItemCount) {
+    LaunchedEffect(scrollToId, dayExpenses, leadingItemCount) {
         val id = scrollToId ?: return@LaunchedEffect
-        val idx = dayEntries.indexOfFirst { it is DayEntry.Row && it.expense.id == id }
+        val idx = dayExpenses.indexOfFirst { it.id == id }
         if (idx < 0) return@LaunchedEffect
         val key = "exp_$id"
         val visible = listState.layoutInfo.visibleItemsInfo.any { it.key == key }
@@ -359,8 +326,8 @@ fun HomeScreen(
     }
 
     fun highlightExpense(id: Long, occurredAt: Long) {
-        val month = YearMonth.from(LedgerTimeFormatters.toLocalDate(occurredAt))
-        if (month == latestMonth && id !in pendingDeleteIds) {
+        if (id !in pendingDeleteIds) {
+            onSelectDate(LedgerTimeFormatters.toLocalDate(occurredAt))
             highlightId = id
             scrollToId = id
         }
@@ -460,7 +427,7 @@ fun HomeScreen(
                     }
                 }
                 if (selectedMonth != currentMonth) {
-                    IconButton(onClick = { onSelectMonth(currentMonth) }) {
+                    IconButton(onClick = { onSelectDate(today) }) {
                         Icon(Icons.Rounded.Today, "回本月", tint = colors.primary)
                     }
                 }
@@ -497,16 +464,16 @@ fun HomeScreen(
                 },
             contentPadding = PaddingValues(bottom = 24.dp)
         ) {
-            // 1. 月度头卡：本月支出 → 收入 │ 结余 → 预算
             item(key = "hero") {
-                MonthSummaryHeader(
-                    tint = tint,
-                    month = selectedMonth,
-                    expenses = visibleExpenses,
-                    budgetMinor = monthlyBudgetMinor,
-                    isLoading = isLoading,
-                    onEditBudget = { showBudgetDialog = true }
-                )
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp))
+                        .background(Brush.verticalGradient(listOf(tint, lerp(colors.surfaceContainer, colors.primary, .055f))))
+                ) {
+                    MonthSummaryHeader(summary, selectedMonth == currentMonth, monthlyBudgetMinor, isLoading) {
+                        showBudgetDialog = true
+                    }
+                    MonthCalendar(selectedDate, today, byDay.keys, fixedDates, onSelectDate, onOpenFixed)
+                }
             }
 
             if (inboxItems.isNotEmpty()) {
@@ -527,52 +494,33 @@ fun HomeScreen(
                 }
             }
 
-            if (!isLoading && dayEntries.isEmpty()) {
-                item(key = "empty") {
-                    HomeEmptyState(
-                        text = if (selectedMonth == currentMonth) "本月还没有记录" else "${selectedMonth.monthValue}月没有记录",
-                        modifier = Modifier.animateItem(
-                            fadeInSpec = LedgerMotion.fadeSpec(LedgerMotion.MEDIUM),
-                            placementSpec = null,
-                            fadeOutSpec = null
-                        )
-                    )
-                }
-            } else {
-                items(
-                    items = dayEntries,
-                    key = { it.key },
-                    contentType = { if (it is DayEntry.Header) "header" else "row" }
-                ) { entry ->
-                    val animModifier = Modifier.animateItem(
+            item(key = "dayHeader") {
+                DayGroupHeader(dayHeaderText(selectedDate, today), selectedDate == today,
+                    daySummary.expenseMinor, daySummary.incomeMinor, daySummary.currency)
+            }
+            itemsIndexed(dayExpenses, key = { _, expense -> "exp_${expense.id}" }) { index, expense ->
+                SwipeableExpenseRow(
+                    expense = expense,
+                    fixed = expense.id in schedule.posted,
+                    showDivider = index != dayExpenses.lastIndex,
+                    highlighted = highlightId == expense.id,
+                    onClick = { onExpenseClick(expense.id) },
+                    onDelete = { requestDelete(expense) },
+                    onHighlightShown = { if (highlightId == expense.id) highlightId = null },
+                    modifier = Modifier.animateItem(
                         fadeInSpec = LedgerMotion.fadeSpec(LedgerMotion.MEDIUM),
                         placementSpec = LedgerMotion.itemPlacement,
-                        fadeOutSpec = LedgerMotion.fadeSpec()
+                        fadeOutSpec = null
                     )
-                    when (entry) {
-                        is DayEntry.Header -> DayGroupHeader(
-                            text = dayHeaderText(entry.date, today),
-                            isToday = entry.date == today,
-                            expenseMinor = entry.expenseMinor,
-                            incomeMinor = entry.incomeMinor,
-                            currency = primaryCurrency,
-                            modifier = animModifier
-                        )
-
-                        is DayEntry.Row -> {
-                            SwipeableExpenseRow(
-                                expense = entry.expense,
-                                showDivider = !entry.isLast,
-                                highlighted = highlightId == entry.expense.id,
-                                onClick = { onExpenseClick(entry.expense.id) },
-                                onDelete = { requestDelete(entry.expense) },
-                                onHighlightShown = {
-                                    if (highlightId == entry.expense.id) highlightId = null
-                                },
-                                modifier = animModifier
-                            )
-                        }
-                    }
+                )
+            }
+            items(dayPlans, key = { "fixed_${it.plan.id}_${it.date}" }) { due ->
+                FixedExpenseRow(due, today) { onReviewFixed(due) }
+            }
+            if (!isLoading && dayExpenses.isEmpty() && dayPlans.isEmpty()) {
+                item(key = "empty") {
+                    Text("当天暂无账单", Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
                 }
             }
         }
@@ -655,7 +603,7 @@ fun HomeScreen(
     }
 
     if (showMonthPicker) {
-        val maxPickerMonth = if (selectedMonth > currentMonth) selectedMonth else currentMonth
+        val maxPickerMonth = YearMonth.of(2100, 12)
         MonthPickerSheet(
             selected = selectedMonth,
             maxMonth = maxPickerMonth,
@@ -710,79 +658,36 @@ private fun InboxSummary(count: Int, labels: String, onClick: () -> Unit) {
 
 @Composable
 private fun MonthSummaryHeader(
-    tint: Color,
-    month: YearMonth,
-    expenses: List<Expense>,
+    summary: MonthSummary,
+    isCurrent: Boolean,
     budgetMinor: Long,
     isLoading: Boolean,
     onEditBudget: () -> Unit
 ) {
-    Box(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp))
-            .background(Brush.verticalGradient(listOf(tint, MaterialTheme.colorScheme.surface)))
-    ) {
-        DirectionalSlideContent(target = month) { m ->
-            val summary = remember(expenses, m) { summarize(filterMonth(expenses, m)) }
-            val isCurrent = m == YearMonth.now()
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize(LedgerMotion.sizeChange)
-                    .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 10.dp)
-            ) {
-                Text(
-                    text = if (isCurrent) "本月支出" else "${m.monthValue}月支出",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(4.dp))
-                if (isLoading) {
-                    Text("", style = MaterialTheme.typography.displaySmall)
-                    Spacer(Modifier.height(8.dp))
-                    Text("", style = MaterialTheme.typography.bodyMedium)
-                } else {
-                    LedgerTotal(summary.expenseMinor, summary.currency)
-                    Spacer(Modifier.height(8.dp))
-                    IncomeBalanceLine(summary)
-
-                    val ratio = if (budgetMinor > 0L && summary.currency == "CNY") {
-                        (summary.expenseMinor.toFloat() / budgetMinor).coerceIn(0f, 1f)
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 14.dp)) {
+        Text(if (isCurrent) "本月支出" else "月支出", style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (isLoading) {
+            Spacer(Modifier.height(80.dp))
+        } else {
+            val ratio = if (budgetMinor > 0L) (summary.expenseMinor.toFloat() / budgetMinor).coerceIn(0f, 1f) else 0f
+            val progress by androidx.compose.animation.core.animateFloatAsState(ratio, LedgerMotion.enterSpec(230), label = "budget")
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { LedgerTotal(summary.expenseMinor, summary.currency) }
+                if (summary.currency == "CNY") {
+                    Spacer(Modifier.width(6.dp))
+                    if (budgetMinor > 0L) {
+                        BudgetProgressBlock(summary.expenseMinor, budgetMinor, { progress }, onEditBudget)
                     } else {
-                        0f
-                    }
-                    val budgetProgress = remember { Animatable(ratio) }
-                    var previousBudget by remember { mutableLongStateOf(budgetMinor) }
-                    LaunchedEffect(month, budgetMinor, ratio) {
-                        val budgetJustSet = previousBudget <= 0L && budgetMinor > 0L
-                        previousBudget = budgetMinor
-                        if (m != month || budgetMinor <= 0L) {
-                            budgetProgress.snapTo(ratio)
-                        } else {
-                            if (budgetJustSet) budgetProgress.snapTo(0f)
-                            budgetProgress.animateTo(ratio, LedgerMotion.enterSpec(LedgerMotion.LONG))
+                        TextButton(onClick = onEditBudget, contentPadding = PaddingValues(0.dp)) {
+                            Text("设置月预算", style = MaterialTheme.typography.labelLarge)
+                            Icon(Icons.Rounded.ChevronRight, null, Modifier.size(16.dp))
                         }
-                    }
-
-                    if (budgetMinor <= 0L) {
-                        TextButton(
-                            onClick = onEditBudget,
-                            modifier = Modifier.offset(x = (-12).dp)
-                        ) {
-                            Text("设置月预算")
-                        }
-                    } else if (summary.currency == "CNY") {
-                        Spacer(Modifier.height(8.dp))
-                        BudgetProgressBlock(
-                            spentMinor = summary.expenseMinor,
-                            budgetMinor = budgetMinor,
-                            progress = { budgetProgress.value },
-                            onClick = onEditBudget
-                        )
-                    } else {
-                        Spacer(Modifier.height(8.dp))
                     }
                 }
             }
+            Spacer(Modifier.height(3.dp))
+            IncomeBalanceLine(summary)
         }
     }
 }
@@ -831,36 +736,13 @@ private fun BudgetProgressBlock(
     )
     val text = if (overBudget) "已超支 ${MoneyFormatters.formatAmount(-remaining)}"
         else "预算剩余 ${MoneyFormatters.formatAmount(remaining)}"
-    val percent = (spentMinor.toDouble() / budgetMinor * 100).toLong()
-
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(MaterialTheme.shapes.small)
-            .clickable(onClickLabel = "修改预算", onClick = onClick)
-            .padding(top = 8.dp, bottom = 12.dp),
-        verticalArrangement = Arrangement.Center
+        Modifier.widthIn(max = 132.dp).heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+            .clickable(onClickLabel = "修改预算", onClick = onClick),
+        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.End
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (overBudget) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = "已用 $percent%",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
-        }
-        Spacer(Modifier.height(8.dp))
+        Text(text, style = MaterialTheme.typography.labelMedium, color = accent, textAlign = TextAlign.End)
+        Spacer(Modifier.height(6.dp))
         LinearProgressIndicator(
             progress = progress,
             modifier = Modifier
@@ -875,6 +757,7 @@ private fun BudgetProgressBlock(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DayGroupHeader(
     text: String,
@@ -884,16 +767,16 @@ private fun DayGroupHeader(
     currency: String,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    FlowRow(
         modifier = modifier
             .fillMaxWidth()
             .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
             text = text,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.alignByBaseline(),
             style = MaterialTheme.typography.titleSmall,
             fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface
@@ -905,6 +788,7 @@ private fun DayGroupHeader(
         if (summary.isNotEmpty()) {
             Text(
                 text = summary,
+                modifier = Modifier.alignByBaseline(),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -919,6 +803,7 @@ private fun DayGroupHeader(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SwipeableExpenseRow(
+    fixed: Boolean,
     expense: Expense,
     showDivider: Boolean,
     highlighted: Boolean,
@@ -1014,7 +899,7 @@ private fun SwipeableExpenseRow(
                     if (a > 0f) drawRect(highlightColor.copy(alpha = a))
                 }
         ) {
-            ExpenseListItem(expense = expense, onClick = onClick)
+            ExpenseListItem(expense = expense, fixed = fixed, onClick = onClick)
             if (showDivider) {
                 HorizontalDivider(
                     modifier = Modifier.padding(start = 68.dp, end = 16.dp),
@@ -1028,6 +913,7 @@ private fun SwipeableExpenseRow(
 
 @Composable
 private fun ExpenseListItem(
+    fixed: Boolean,
     expense: Expense,
     onClick: () -> Unit
 ) {
@@ -1055,6 +941,7 @@ private fun ExpenseListItem(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
+                if (fixed) Icon(Icons.Rounded.Repeat, "固定支出", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
                 MultiEvidenceBadge(count = expense.evidenceCount)
             }
         },
@@ -1295,36 +1182,5 @@ private fun InlinePendingBanner(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun HomeEmptyState(text: String, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 72.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ReceiptLong,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(26.dp)
-            )
-        }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
 }

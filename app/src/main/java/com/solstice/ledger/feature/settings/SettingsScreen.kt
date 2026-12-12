@@ -48,6 +48,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
@@ -213,6 +214,7 @@ fun SettingsHomeScreen(
     badgeRelease: ReleaseInfo?,
     onOpenPermissionSheet: () -> Unit,
     onOpenAutoCapture: () -> Unit,
+    onOpenFixed: () -> Unit,
     onOpenMonitoredApps: () -> Unit,
     onOpenAiModel: () -> Unit,
     onOpenMemory: () -> Unit,
@@ -301,6 +303,13 @@ fun SettingsHomeScreen(
             Text("记账与识别", Modifier.padding(start = 8.dp, top = 6.dp, bottom = 8.dp),
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             SettingsGroup {
+                SettingsEntry(
+                    icon = Icons.Rounded.Repeat,
+                    title = "固定支出",
+                    summary = "管理每日、每周或每月的支出计划",
+                    onClick = onOpenFixed
+                )
+                GroupDivider(startIndent = EntryDividerIndent)
                 SettingsEntry(
                     icon = Icons.Rounded.NotificationsActive,
                     title = "自动记账",

@@ -11,10 +11,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import java.time.YearMonth
+import java.time.LocalDate
 
 class AppShellViewModel : ViewModel() {
-    private val mutableMonth = MutableStateFlow(YearMonth.now())
-    val selectedMonth: StateFlow<YearMonth> = mutableMonth.asStateFlow()
+    private val mutableDate = MutableStateFlow(LocalDate.now())
+    val selectedDate: StateFlow<LocalDate> = mutableDate.asStateFlow()
+
+    fun selectDate(date: LocalDate) {
+        mutableDate.value = date
+    }
 
     private val recordedChannel = Channel<RecordedExpenseEvent>(Channel.CONFLATED)
     val recordedEvents: Flow<RecordedExpenseEvent> = recordedChannel.receiveAsFlow()
@@ -52,13 +57,14 @@ class AppShellViewModel : ViewModel() {
     }
 
     fun selectMonth(month: YearMonth) {
-        if (month != mutableMonth.value) {
-            mutableMonth.value = month.coerceAtMost(YearMonth.now())
-        }
+        if (month.year !in 1..2100 || month == YearMonth.from(mutableDate.value)) return
+        val today = LocalDate.now()
+        selectDate(if (month == YearMonth.from(today)) today
+            else month.atDay(minOf(mutableDate.value.dayOfMonth, month.lengthOfMonth())))
     }
 
     fun jumpToMonthOf(epochMillis: Long) {
-        mutableMonth.value = YearMonth.from(LedgerTimeFormatters.toLocalDate(epochMillis))
+        selectDate(LedgerTimeFormatters.toLocalDate(epochMillis))
     }
 
     fun emitRecorded(event: RecordedExpenseEvent) {

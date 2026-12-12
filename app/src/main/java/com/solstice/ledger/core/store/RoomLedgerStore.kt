@@ -104,6 +104,7 @@ class RoomLedgerStore(private val db: LedgerDatabase) : LedgerStore {
     }
 
     override suspend fun reassignEvidences(sourceExpenseId: Long, targetExpenseId: Long) {
+        db.fixedDao().reassign(sourceExpenseId, targetExpenseId)
         evidenceDao.reassignExpense(sourceExpenseId, targetExpenseId)
     }
 

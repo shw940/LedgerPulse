@@ -69,6 +69,18 @@ import com.solstice.ledger.feature.detail.CreateExpenseConfirmScreen
 import com.solstice.ledger.feature.detail.ExpenseDetailScreen
 import com.solstice.ledger.feature.entry.CaptureDraftViewModel
 import com.solstice.ledger.feature.home.HomeScreen
+import com.solstice.ledger.feature.home.FixedPanel
+import com.solstice.ledger.feature.home.FixedExpenseSheet
+import com.solstice.ledger.core.store.FixedSchedule
+import com.solstice.ledger.core.model.LedgerTimeFormatters
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.YearMonth
+import java.time.ZoneId
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import com.solstice.ledger.feature.home.RecordedExpenseEvent
 import com.solstice.ledger.feature.onboarding.OnboardingScreen
 import com.solstice.ledger.feature.search.SearchScreen
@@ -126,7 +138,22 @@ internal fun LedgerAppRoot(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     var showPermissionSheet by remember { mutableStateOf(false) }
-    val selectedMonth by shellViewModel.selectedMonth.collectAsStateWithLifecycle()
+    val selectedDate by shellViewModel.selectedDate.collectAsStateWithLifecycle()
+    val selectedMonth = YearMonth.from(selectedDate)
+    val fixedSchedule by app.fixedExpenses.schedule.collectAsStateWithLifecycle(initialValue = FixedSchedule())
+    var fixedPanel by remember { mutableStateOf<FixedPanel?>(null) }
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val now = LocalDate.now()
+                if (now != today && shellViewModel.selectedDate.value == today) shellViewModel.selectDate(now)
+                today = now
+                delay(30_000)
+            }
+        }
+    }
     val sharedImageUris by shellViewModel.sharedImageUris.collectAsStateWithLifecycle()
     val deepLinkExpenseId by shellViewModel.deepLinkExpenseId.collectAsStateWithLifecycle()
     val openScreenshotCapture by shellViewModel.openScreenshotCapture.collectAsStateWithLifecycle()
@@ -174,6 +201,9 @@ internal fun LedgerAppRoot(
     val expenses = loadedExpenses.orEmpty()
     fun openEntry(type: TransactionType, pick: Boolean = false) {
         capture.start(type, quickCategories(type, expenses, settings.pinnedCategories).first())
+        if (currentRoute == Routes.HOME && !pick && sharedImageUris.isEmpty() && selectedDate < today) {
+            capture.setOccurredAt(selectedDate.atTime(LocalTime.now()).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli())
+        }
         launchPicker = pick
         entryOpen = true
     }
@@ -368,7 +398,12 @@ internal fun LedgerAppRoot(
 
                     composable(Routes.HOME) {
                         HomeScreen(
-                            selectedMonth = selectedMonth,
+                            selectedDate = selectedDate,
+                            today = today,
+                            onSelectDate = shellViewModel::selectDate,
+                            schedule = fixedSchedule,
+                            onOpenFixed = { fixedPanel = FixedPanel.Overview() },
+                            onReviewFixed = { fixedPanel = FixedPanel.Review(it) },
                             onSelectMonth = shellViewModel::selectMonth,
                             recordedEvents = shellViewModel.recordedEvents,
                             expenses = expenses,
@@ -410,7 +445,7 @@ internal fun LedgerAppRoot(
 
                     composable(Routes.STATS) {
                         StatsScreen(
-                            selectedMonth = selectedMonth,
+                            selectedMonth = minOf(selectedMonth, YearMonth.from(today)),
                             onSelectMonth = shellViewModel::selectMonth,
                             expenses = expenses,
                             onOpenSettings = openSettings,
@@ -431,6 +466,7 @@ internal fun LedgerAppRoot(
 
                     composable(Routes.SETTINGS) {
                         SettingsHomeScreen(
+                            onOpenFixed = { fixedPanel = FixedPanel.Overview(manage = true) },
                             settings = settings,
                             permissionStatus = permissionStatus,
                             memoryCount = memories.size,
@@ -627,6 +663,11 @@ internal fun LedgerAppRoot(
                             capture.start(TransactionType.EXPENSE)
                         },
                         onDetails = { navController.navigate(Routes.CREATE_CONFIRM) { launchSingleTop = true } },
+                        onFixed = { draft ->
+                            val date = if (currentRoute == Routes.HOME && selectedDate > today) selectedDate
+                                else LedgerTimeFormatters.toLocalDate(draft.occurredAt)
+                            fixedPanel = FixedPanel.Edit(date, draft = draft)
+                        },
                         onSave = ::saveDraft
                     )
                 }
@@ -683,6 +724,18 @@ internal fun LedgerAppRoot(
                 }
             }
 
+            fixedPanel?.let { panel ->
+                FixedExpenseSheet(
+                    panel, app.fixedExpenses, fixedSchedule, expenses, selectedDate, today,
+                    onPanel = { fixedPanel = it },
+                    onDay = { date ->
+                        fixedPanel = null
+                        entryOpen = false
+                        shellViewModel.selectDate(date)
+                        if (currentRoute != Routes.HOME) navController.popBackStack(Routes.HOME, false)
+                    }
+                )
+            }
             if (showPermissionSheet) {
                 PermissionChecklistSheet(
                     status = permissionStatus,

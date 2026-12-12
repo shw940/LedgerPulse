@@ -13,9 +13,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TransactionEvidenceEntity::class,
         NotificationDedupEntity::class,
         FailedNotificationEntity::class,
-        UserMemoryEntity::class
+        UserMemoryEntity::class,
+        FixedPlan::class,
+        FixedDecision::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class LedgerDatabase : RoomDatabase() {
@@ -24,6 +26,7 @@ abstract class LedgerDatabase : RoomDatabase() {
     abstract fun dedupDao(): NotificationDedupDao
     abstract fun failedNotificationDao(): FailedNotificationDao
     abstract fun userMemoryDao(): UserMemoryDao
+    abstract fun fixedDao(): FixedDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -112,6 +115,28 @@ abstract class LedgerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE fixed_plans (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL, amount INTEGER NOT NULL, currency TEXT NOT NULL,
+                        category TEXT NOT NULL, secondary TEXT NOT NULL, startDay INTEGER NOT NULL,
+                        period TEXT NOT NULL, paused INTEGER NOT NULL, activeFrom INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE TABLE fixed_decisions (
+                        planId INTEGER NOT NULL, day INTEGER NOT NULL, expenseId INTEGER,
+                        PRIMARY KEY(planId, day),
+                        FOREIGN KEY(planId) REFERENCES fixed_plans(id) ON DELETE CASCADE,
+                        FOREIGN KEY(expenseId) REFERENCES expenses(id) ON DELETE SET NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE UNIQUE INDEX index_fixed_decisions_expenseId ON fixed_decisions(expenseId)")
+            }
+        }
+
         @Volatile
         private var instance: LedgerDatabase? = null
 
@@ -122,7 +147,7 @@ abstract class LedgerDatabase : RoomDatabase() {
                     LedgerDatabase::class.java,
                     "ledger_pulse.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .build()
                     .also { instance = it }
             }
