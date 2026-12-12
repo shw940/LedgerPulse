@@ -34,43 +34,18 @@ data class PrimaryCategoryStat(
     val percentage: Float,
     val count: Int,
     val secondaries: List<SecondaryCategoryStat>,
-    val expenses: List<Expense>,
-    val previousAmountMinor: Long = 0L,
-    val comparableAmountMinor: Long = amountMinor,
-    /** 与上期同分类相比的变化百分比（上期为 0 时为 null） */
-    val deltaPercent: Float? = null
-)
-
-@Immutable
-data class MerchantStat(
-    val merchant: String,
-    val amountMinor: Long,
-    val percentage: Float,
-    val count: Int,
-    val primaryCategory: String,
     val expenses: List<Expense>
-)
+) {
+    /** 筛选只改变逐笔列表，始终以整个一级分类的金额计算占比。 */
+    fun bills(secondary: String?, byTime: Boolean): List<Expense> {
+        val selected = if (secondary == null) expenses else expenses.filter { it.secondaryName == secondary }
+        // expenses 已按时间倒序。金额相同时保持该顺序。
+        return if (byTime) selected else selected.sortedByDescending { it.amountMinor }
+    }
+}
 
-@Immutable
-data class ChannelStat(
-    val channel: String,
-    val amountMinor: Long,
-    val percentage: Float,
-    val count: Int,
-    val expenses: List<Expense>
-)
-
-@Immutable
-data class CalendarHeatmapDay(
-    val date: LocalDate,
-    val dayOfMonth: Int,
-    val fullLabel: String,
-    val amountMinor: Long,
-    /** 0f 表示无消费，(0f..1f] 按当月峰值归一化强度 */
-    val intensity: Float,
-    val isFuture: Boolean,
-    val expenses: List<Expense>
-)
+internal val Expense.primaryName get() = categoryPrimary.ifBlank { "其他" }
+internal val Expense.secondaryName get() = categorySecondary.ifBlank { "未分类" }
 
 @Immutable
 data class TrendBucket(
@@ -88,63 +63,14 @@ data class PeriodStatsSummary(
     val currency: String,
     val availableCurrencies: List<String>,
     val totalMinor: Long,
-    val comparableTotalMinor: Long,
-    val comparisonLabel: String,
-    val comparisonDates: String,
-    val previousTrend: List<TrendBucket>,
-    val previousOnlyCategories: Map<String, Long>,
-    val previousTotalMinor: Long,
-    val deltaMinor: Long,
-    /** 环比变化百分比（上期为 0 时为 null） */
-    val deltaPercent: Float?,
-    val dailyAverageMinor: Long,
     val expenseCount: Int,
-    val activeDays: Int,
-    val maxExpense: Expense?,
     val categories: List<PrimaryCategoryStat>,
     val trendBuckets: List<TrendBucket>,
-    val merchants: List<MerchantStat> = emptyList(),
-    val channels: List<ChannelStat> = emptyList(),
-    val topExpenses: List<Expense> = emptyList(),
-    val heatmapDays: List<CalendarHeatmapDay> = emptyList(),
-    /** 周一为 0 .. 周日为 6，供月度日历热力图首行对齐 */
-    val heatmapStartOffset: Int = 0,
-    /** 月视图中已过去日期里的 0 消费天数 */
-    val zeroSpendDays: Int = 0,
-    /** 日均分母：当前周期为「周期首日到今天」的天数，历史周期为周期总天数 */
-    val elapsedDays: Int = 1,
-    /**
-     * 趋势图均值线（与摘要口径一致）：
-     * - 周 / 月视图（按日分桶）= [dailyAverageMinor]，即「合计 ÷ 已过天数」；
-     * - 年视图（按月分桶）= 月均，即「合计 ÷ 已过月数」（当年为截至本月，历史年为 12）。
-     */
-    val trendAverageMinor: Long = 0L,
-    /** 是否为包含今天的本期 */
-    val isCurrentPeriod: Boolean = false
+    val elapsedDays: Int,
+    val trendAverageMinor: Long,
+    val isCurrentPeriod: Boolean
 )
 
-@Immutable
-data class MonthlyLedgerRow(
-    val month: Int,
-    val incomeMinor: Long,
-    val expenseMinor: Long,
-    val balanceMinor: Long,
-    val count: Int
-)
-
-@Immutable
-data class AnnualLedgerReport(
-    val year: Int,
-    val currency: String,
-    val totalIncomeMinor: Long,
-    val totalExpenseMinor: Long,
-    val totalBalanceMinor: Long,
-    val months: List<MonthlyLedgerRow>
-)
-
-/**
- * 纯领域消费统计聚合引擎：支持周 / 月 / 年切换、环比、日均、分类/商户/渠道/大额四维统计、趋势分桶与月度日历热力图。
- */
 object ExpenseAnalytics {
 
     private val shortDateFmt = DateTimeFormatter.ofPattern("M/d", Locale.CHINA)
@@ -160,214 +86,55 @@ object ExpenseAnalytics {
         transactionType: TransactionType = TransactionType.EXPENSE,
         today: LocalDate = LocalDate.now(),
         zone: ZoneId = ZoneId.systemDefault(),
-        compareLastYear: Boolean = false
+        primary: String? = null
     ): PeriodStatsSummary {
         val window = buildWindow(periodType, offset, today, zone)
         val isCurrentPeriod = today >= window.startDate && today < window.endDateExclusive
-        val end = if (isCurrentPeriod) today else window.endDateExclusive.minusDays(1)
-        val previousStart = when (periodType) {
-            StatsPeriodType.WEEK -> window.startDate.minusWeeks(1)
-            StatsPeriodType.MONTH -> if (compareLastYear) window.startDate.minusYears(1) else window.startDate.minusMonths(1)
-            StatsPeriodType.YEAR -> window.startDate.minusYears(1)
+        val inPeriod = allExpenses.filter {
+            !it.isRefunded && it.transactionType == transactionType &&
+                it.occurredAt in window.startMillis until window.endMillis &&
+                (primary == null || it.primaryName == primary)
         }
-        val previousEnd = when (periodType) {
-            StatsPeriodType.WEEK -> end.minusWeeks(1)
-            StatsPeriodType.MONTH -> if (isCurrentPeriod) {
-                previousStart.withDayOfMonth(minOf(today.dayOfMonth, previousStart.lengthOfMonth()))
-            } else YearMonth.from(previousStart).atEndOfMonth()
-            StatsPeriodType.YEAR -> end.minusYears(1)
-        }
-        val label = when (periodType) {
-            StatsPeriodType.WEEK -> "上周同期"
-            StatsPeriodType.MONTH -> if (compareLastYear) "去年同期" else "上月同期"
-            StatsPeriodType.YEAR -> "去年同期"
-        }
-        fun LocalDate.millis() = atStartOfDay(zone).toInstant().toEpochMilli()
-        fun range(start: LocalDate, last: LocalDate): String {
-            val fmt = if (start.year == last.year) shortDateFmt else fullDateFmt
-            return start.format(fullDateFmt) + "–" + last.format(fmt)
-        }
-        val previousInterval = previousStart.millis() until previousEnd.plusDays(1).millis()
-        val typed = allExpenses.filter { !it.isRefunded && it.transactionType == transactionType }
-
-        val currentAllCurrencies = typed.filter { it.occurredAt in window.startMillis until window.endMillis }
-        val previousAllCurrencies = typed.filter { it.occurredAt in previousInterval }
-
-        val availableCurrencies = currentAllCurrencies
-            .map { it.currency }
-            .distinct()
+        val currencies = inPeriod.map { it.currency }.distinct()
             .sortedWith(compareBy<String> { if (it == "CNY") 0 else 1 }.thenBy { it })
-
-        val activeCurrency = when {
-            availableCurrencies.contains(preferredCurrency) -> preferredCurrency
-            availableCurrencies.isNotEmpty() -> availableCurrencies.first()
-            else -> "CNY"
+        // 主页可自动选择有记录的币种。进入分类后锁定原币种，换期不可悄悄改用另一种货币。
+        val currency = if (primary != null || preferredCurrency in currencies) preferredCurrency
+            else currencies.firstOrNull() ?: preferredCurrency
+        val current = inPeriod.filter { it.currency == currency }
+            .sortedWith(compareByDescending<Expense> { it.occurredAt }.thenByDescending { it.id })
+        val total = current.sumOf { it.amountMinor }
+        val divisor = when (periodType) {
+            StatsPeriodType.YEAR -> if (isCurrentPeriod) today.monthValue.toLong() else 12L
+            else -> window.elapsedDays
         }
-
-        val current = currentAllCurrencies
-            .filter { it.currency == activeCurrency }
-            .sortedByDescending { it.occurredAt }
-        val previous = previousAllCurrencies.filter { it.currency == activeCurrency }
-
-        val totalMinor = current.sumOf { it.amountMinor }
-        val prevTotalMinor = previous.sumOf { it.amountMinor }
-        val comparisonEnd = end.plusDays(1).millis()
-        val comparable = current.filter { it.occurredAt < comparisonEnd }
-        val comparableTotal = comparable.sumOf { it.amountMinor }
-        val deltaMinor = comparableTotal - prevTotalMinor
-        val deltaPercent = if (prevTotalMinor > 0L) {
-            (deltaMinor.toFloat() / prevTotalMinor.toFloat()) * 100f
-        } else null
-
-        val elapsedDays = window.elapsedDays.coerceAtLeast(1L)
-        val dailyAvgMinor = if (totalMinor > 0L) totalMinor / elapsedDays else 0L
-        val trendAverageMinor = when (periodType) {
-            StatsPeriodType.WEEK, StatsPeriodType.MONTH -> dailyAvgMinor
-            StatsPeriodType.YEAR -> {
-                val elapsedMonths = if (isCurrentPeriod) today.monthValue.toLong() else 12L
-                if (totalMinor > 0L) totalMinor / elapsedMonths else 0L
-            }
-        }
-
-        val prevByCategory = previous
-            .groupBy { it.categoryPrimary.ifBlank { "其他" } }
-            .mapValues { (_, list) -> list.sumOf { it.amountMinor } }
-
-        // 分类占比（含二级细类与同分类环比）
-        val categories = current
-            .groupBy { it.categoryPrimary.ifBlank { "其他" } }
-            .map { (primary, list) ->
-                val sum = list.sumOf { it.amountMinor }
-                val pct = if (totalMinor > 0L) sum.toFloat() / totalMinor.toFloat() else 0f
-                val prevSum = prevByCategory[primary] ?: 0L
-                val comparableSum = list.filter { it.occurredAt < comparisonEnd }.sumOf { it.amountMinor }
-                val catDeltaPct = if (prevSum > 0L) {
-                    ((comparableSum - prevSum).toFloat() / prevSum.toFloat()) * 100f
-                } else null
-                val secondaries = list
-                    .groupBy { it.categorySecondary.ifBlank { "未分类" } }
-                    .map { (sec, secList) ->
-                        val secSum = secList.sumOf { it.amountMinor }
-                        val secPct = if (sum > 0L) secSum.toFloat() / sum.toFloat() else 0f
-                        SecondaryCategoryStat(
-                            secondary = sec,
-                            amountMinor = secSum,
-                            percentage = secPct,
-                            count = secList.size
-                        )
-                    }
-                    .sortedByDescending { it.amountMinor }
-                PrimaryCategoryStat(
-                    primary = primary,
-                    amountMinor = sum,
-                    percentage = pct,
-                    count = list.size,
-                    secondaries = secondaries,
-                    expenses = list,
-                    previousAmountMinor = prevSum,
-                    comparableAmountMinor = comparableSum,
-                    deltaPercent = catDeltaPct
-                )
-            }
-            .sortedByDescending { it.amountMinor }
-
-        // 常去商户排行
-        val merchants = current
-            .groupBy { it.merchant.trim().ifBlank { "未知商户" } }
-            .map { (merchantName, list) ->
-                val sum = list.sumOf { it.amountMinor }
-                val pct = if (totalMinor > 0L) sum.toFloat() / totalMinor.toFloat() else 0f
-                val mainCategory = list
-                    .groupingBy { it.categoryPrimary.ifBlank { "其他" } }
-                    .eachCount()
-                    .maxByOrNull { it.value }
-                    ?.key ?: "其他"
-                MerchantStat(
-                    merchant = merchantName,
-                    amountMinor = sum,
-                    percentage = pct,
-                    count = list.size,
-                    primaryCategory = mainCategory,
-                    expenses = list
-                )
-            }
-            .sortedByDescending { it.amountMinor }
-
-        // 支付方式分布（优先真实资金方式，回退旧版支付渠道）
-        val channels = current
-            .groupBy { it.paymentMethodDisplay().trim().ifBlank { "未标注方式" } }
-            .map { (channelName, list) ->
-                val sum = list.sumOf { it.amountMinor }
-                val pct = if (totalMinor > 0L) sum.toFloat() / totalMinor.toFloat() else 0f
-                ChannelStat(
-                    channel = channelName,
-                    amountMinor = sum,
-                    percentage = pct,
-                    count = list.size,
-                    expenses = list
-                )
-            }
-            .sortedByDescending { it.amountMinor }
-
-        // 单笔大额排行（Top 10）
-        val topExpenses = current
-            .sortedWith(compareByDescending<Expense> { it.amountMinor }.thenByDescending { it.occurredAt })
-            .take(10)
-
-        // 活跃消费天数与单笔最高消费
-        val activeDays = current
-            .map { Instant.ofEpochMilli(it.occurredAt).atZone(zone).toLocalDate() }
-            .distinct()
-            .size
-        val maxExpense = topExpenses.firstOrNull()
-
-        // 消费趋势分桶
-        val buckets = buildTrendBuckets(periodType, window.startDate, window.endDateExclusive, current, zone)
-
-        // 月度日历热力图（仅 MONTH 视图生成）
-        val heatmapStartOffset = if (periodType == StatsPeriodType.MONTH) {
-            window.startDate.dayOfWeek.value - 1
-        } else 0
-        val heatmapDays = if (periodType == StatsPeriodType.MONTH) {
-            buildMonthHeatmap(window.startDate, window.endDateExclusive, current, today, zone)
-        } else emptyList()
-        val zeroSpendDays = heatmapDays.count { !it.isFuture && it.amountMinor == 0L }
+        val categories = current.groupBy { it.primaryName }.map { (name, bills) ->
+            val sum = bills.sumOf { it.amountMinor }
+            val secondaries = bills.groupBy { it.secondaryName }.map { (secondary, items) ->
+                val amount = items.sumOf { it.amountMinor }
+                SecondaryCategoryStat(secondary, amount, share(amount, sum), items.size)
+            }.sortedByDescending { it.amountMinor }
+            PrimaryCategoryStat(name, sum, share(sum, total), bills.size, secondaries, bills)
+        }.sortedByDescending { it.amountMinor }
 
         return PeriodStatsSummary(
             transactionType = transactionType,
             periodType = periodType,
             periodLabel = window.label,
-            currency = activeCurrency,
-            availableCurrencies = availableCurrencies,
-            totalMinor = totalMinor,
-            previousTotalMinor = prevTotalMinor,
-            comparableTotalMinor = comparableTotal,
-            comparisonLabel = label,
-            comparisonDates = range(window.startDate, end) + "  对比  " + range(previousStart, previousEnd),
-            previousOnlyCategories = prevByCategory - categories.map { it.primary }.toSet(),
-            previousTrend = if (previous.isEmpty()) emptyList() else
-                buildTrendBuckets(periodType, previousStart, previousEnd.plusDays(1), previous, zone)
-                    .take(if (periodType == StatsPeriodType.YEAR) previousEnd.monthValue
-                        else ChronoUnit.DAYS.between(previousStart, previousEnd).toInt() + 1),
-            deltaMinor = deltaMinor,
-            deltaPercent = deltaPercent,
-            dailyAverageMinor = dailyAvgMinor,
+            currency = currency,
+            availableCurrencies = currencies,
+            totalMinor = total,
             expenseCount = current.size,
-            activeDays = activeDays,
-            maxExpense = maxExpense,
             categories = categories,
-            trendBuckets = buckets,
-            merchants = merchants,
-            channels = channels,
-            topExpenses = topExpenses,
-            heatmapDays = heatmapDays,
-            heatmapStartOffset = heatmapStartOffset,
-            zeroSpendDays = zeroSpendDays,
-            elapsedDays = elapsedDays.toInt(),
-            trendAverageMinor = trendAverageMinor,
+            trendBuckets = buildTrendBuckets(periodType, window.startDate, window.endDateExclusive, current, zone),
+            elapsedDays = window.elapsedDays.toInt(),
+            // 按分四舍五入。先取余，避免在大额合计上直接加半个分母导致溢出。
+            trendAverageMinor = total / divisor + if ((total % divisor) * 2 >= divisor) 1L else 0L,
             isCurrentPeriod = isCurrentPeriod
         )
     }
+
+    internal fun share(amount: Long, total: Long): Float =
+        if (total == 0L) 0f else amount.toFloat() / total
 
     /** 周期标题（与 [compute] 返回的 periodLabel 一致），供 UI 在切换动画中提前渲染目标周期标题 */
     fun periodLabel(
@@ -413,77 +180,6 @@ object ExpenseAnalytics {
         if (!month.isBefore(currentMonth)) return 0
         val lastSundayInMonth = month.atEndOfMonth().with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
         return weekOffsetForDate(lastSundayInMonth, today)
-    }
-
-    /**
-     * 按年度汇总 12 个月的收入 / 支出 / 结余明细表（供总览页年度账单使用）。
-     */
-    fun computeAnnualReport(
-        allExpenses: List<Expense>,
-        year: Int,
-        currency: String = "CNY",
-        zone: ZoneId = ZoneId.systemDefault()
-    ): AnnualLedgerReport {
-        val yearRecords = allExpenses.filter { exp ->
-            if (exp.isRefunded || exp.currency != currency) return@filter false
-            Instant.ofEpochMilli(exp.occurredAt).atZone(zone).year == year
-        }
-        val byMonth = yearRecords.groupBy { Instant.ofEpochMilli(it.occurredAt).atZone(zone).monthValue }
-
-        val rows = (12 downTo 1).map { m ->
-            val list = byMonth[m].orEmpty()
-            val inc = list.filter { it.transactionType == TransactionType.INCOME }.sumOf { it.amountMinor }
-            val exp = list.filter { it.transactionType == TransactionType.EXPENSE }.sumOf { it.amountMinor }
-            MonthlyLedgerRow(
-                month = m,
-                incomeMinor = inc,
-                expenseMinor = exp,
-                balanceMinor = inc - exp,
-                count = list.size
-            )
-        }
-        val totalIncome = rows.sumOf { it.incomeMinor }
-        val totalExpense = rows.sumOf { it.expenseMinor }
-        return AnnualLedgerReport(
-            year = year,
-            currency = currency,
-            totalIncomeMinor = totalIncome,
-            totalExpenseMinor = totalExpense,
-            totalBalanceMinor = totalIncome - totalExpense,
-            months = rows
-        )
-    }
-
-    private fun buildMonthHeatmap(
-        startDate: LocalDate,
-        endDateExclusive: LocalDate,
-        expenses: List<Expense>,
-        today: LocalDate,
-        zone: ZoneId
-    ): List<CalendarHeatmapDay> {
-        val byDate = expenses.groupBy { Instant.ofEpochMilli(it.occurredAt).atZone(zone).toLocalDate() }
-        val daysCount = ChronoUnit.DAYS.between(startDate, endDateExclusive).toInt()
-        val rawSums = (0 until daysCount).map { idx ->
-            val d = startDate.plusDays(idx.toLong())
-            val list = byDate[d].orEmpty()
-            Triple(d, list, list.sumOf { it.amountMinor })
-        }
-        val maxDaySum = rawSums.maxOfOrNull { it.third } ?: 0L
-
-        return rawSums.map { (date, list, sum) ->
-            val intensity = if (maxDaySum > 0L && sum > 0L) {
-                (sum.toFloat() / maxDaySum.toFloat()).coerceIn(0.15f, 1f)
-            } else 0f
-            CalendarHeatmapDay(
-                date = date,
-                dayOfMonth = date.dayOfMonth,
-                fullLabel = date.format(monthDayFmt),
-                amountMinor = sum,
-                intensity = intensity,
-                isFuture = date.isAfter(today),
-                expenses = list
-            )
-        }
     }
 
     private data class PeriodWindow(
@@ -594,7 +290,7 @@ object ExpenseAnalytics {
                     val d = startDate.plusDays(idx.toLong())
                     val list = byDate[d].orEmpty()
                     val dayNum = d.dayOfMonth
-                    val shortLabel = if (dayNum == 1 || dayNum % 5 == 0 || dayNum == days) "$dayNum" else ""
+                    val shortLabel = "${dayNum}日"
                     TrendBucket(
                         shortLabel = shortLabel,
                         fullLabel = d.format(monthDayFmt),

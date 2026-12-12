@@ -4,19 +4,35 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.listSaver
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 
 /** 每个共享月份对应一组独立选择。保存实际日期，避免跨周、跨年时相对偏移改变选中范围。 */
-internal class StatsPeriodSelection(private val month: YearMonth, today: LocalDate) {
+internal class StatsPeriodSelection(
+    val month: YearMonth,
+    today: LocalDate,
+    initialWeek: LocalDate? = null,
+    initialYear: Int? = null
+) {
     var weekStart by mutableStateOf(
-        today.with(DayOfWeek.MONDAY).plusWeeks(ExpenseAnalytics.defaultWeekOffsetForMonth(month, today).toLong())
+        initialWeek ?: today.with(DayOfWeek.MONDAY).plusWeeks(ExpenseAnalytics.defaultWeekOffsetForMonth(month, today).toLong())
     )
         private set
-    var year by mutableIntStateOf(minOf(month.year, today.year))
+    var year by mutableIntStateOf(initialYear ?: minOf(month.year, today.year))
         private set
+
+    companion object {
+        fun saver(month: YearMonth, today: LocalDate) = listSaver<StatsPeriodSelection, Any>(
+            save = { listOf(it.month.toString(), it.weekStart.toEpochDay(), it.year) },
+            restore = {
+                if (it[0] != month.toString()) null
+                else StatsPeriodSelection(month, today, LocalDate.ofEpochDay(it[1] as Long), it[2] as Int)
+            }
+        )
+    }
 
     fun offset(type: StatsPeriodType, today: LocalDate): Int = when (type) {
         StatsPeriodType.WEEK -> ExpenseAnalytics.weekOffsetForDate(weekStart, today)

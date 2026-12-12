@@ -1,5 +1,6 @@
 package com.solstice.ledger.navigation
 
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -73,6 +74,8 @@ import com.solstice.ledger.feature.settings.MonitoredAppsSettingsScreen
 import com.solstice.ledger.feature.settings.RuntimeLogsScreen
 import com.solstice.ledger.feature.settings.SettingsHomeScreen
 import com.solstice.ledger.feature.stats.StatsScreen
+import com.solstice.ledger.feature.stats.CategoryTarget
+import com.solstice.ledger.feature.stats.StatsPeriodType
 import com.solstice.ledger.feature.update.AppUpdateInstaller
 import com.solstice.ledger.feature.update.AppUpdateManager
 import com.solstice.ledger.feature.update.AppUpdateSheet
@@ -81,11 +84,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.YearMonth
 
 private object Routes {
     const val ONBOARDING = "onboarding"
     const val HOME = "home"
     const val STATS = "stats"
+    const val CATEGORY = "category/{primary}/{currency}/{type}/{period}/{month}/{week}/{year}"
+
+    fun category(target: CategoryTarget) = with(target) {
+        "category/${Uri.encode(primary)}/${Uri.encode(currency)}/${type.name}/${period.name}/$month/$week/$year"
+    }
+
     const val SETTINGS = "settings"
     const val SETTINGS_AUTO_CAPTURE = "settings/auto_capture"
     const val SETTINGS_MONITORED_APPS = "settings/monitored_apps"
@@ -356,9 +367,35 @@ internal fun LedgerAppRoot(
                             selectedMonth = selectedMonth,
                             onSelectMonth = shellViewModel::selectMonth,
                             expenses = expenses,
+                            onCategoryClick = { navController.navigate(Routes.category(it)) },
                             onExpenseClick = { id -> navController.navigate(Routes.detail(id)) },
                             onAddExpense = { type -> navController.navigate(Routes.add(type = type)) },
                             modifier = topLevelModifier
+                        )
+                    }
+
+                    composable(Routes.CATEGORY) { entry ->
+                        val target = remember(entry) {
+                            val args = requireNotNull(entry.arguments)
+                            CategoryTarget(
+                                primary = requireNotNull(args.getString("primary")),
+                                currency = requireNotNull(args.getString("currency")),
+                                type = TransactionType.fromName(args.getString("type")),
+                                period = StatsPeriodType.valueOf(requireNotNull(args.getString("period"))),
+                                month = YearMonth.parse(args.getString("month")),
+                                week = LocalDate.parse(args.getString("week")),
+                                year = requireNotNull(args.getString("year")).toInt()
+                            )
+                        }
+                        // 分类详情的月份只属于当前导航条目，不回写明细页。
+                        var month by rememberSaveable { mutableStateOf(target.month) }
+                        StatsScreen(
+                            selectedMonth = month,
+                            onSelectMonth = { month = it },
+                            expenses = expenses,
+                            category = target,
+                            onBack = { navController.popBackStack() },
+                            onExpenseClick = { id -> navController.navigate(Routes.detail(id)) }
                         )
                     }
 
@@ -533,7 +570,8 @@ internal fun LedgerAppRoot(
                             },
                             onOpenExpense = { targetId ->
                                 navController.navigate(Routes.detail(targetId)) {
-                                    popUpTo(Routes.HOME)
+                                    // 合并后替换当前账单，保留来源页面及其筛选与滚动位置。
+                                    popUpTo(Routes.DETAIL) { inclusive = true }
                                 }
                             }
                         )

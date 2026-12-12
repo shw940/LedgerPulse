@@ -13,7 +13,6 @@ import com.solstice.ledger.feature.stats.ExpenseAnalytics
 import com.solstice.ledger.feature.stats.StatsPeriodType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -58,14 +57,14 @@ class ExpenseAnalyticsAndSearchTest {
     }
 
     @Test
-    fun `monthly and yearly analytics compute totals, delta, daily average, secondary breakdown and trend buckets`() {
+    fun `monthly and yearly analytics compute totals, daily average, secondary breakdown and trend buckets`() {
         val today = LocalDate.of(2026, 12, 10)
         val expenses = listOf(
             // 本月 12月：共 5000 + 3000 + 2000 = 10000 分（¥100.00）
             expenseAt(1, LocalDate.of(2026, 12, 2), 5000, "美团", "餐饮", "外卖"),
             expenseAt(2, LocalDate.of(2026, 12, 2), 3000, "瑞幸咖啡", "餐饮", "饮品"),
             expenseAt(3, LocalDate.of(2026, 12, 9), 2000, "滴滴出行", "交通", "打车"),
-            // 上月 11月：¥50.00 -> 本月环比 +100%
+            // 上月 11月：¥50.00
             expenseAt(4, LocalDate.of(2026, 11, 5), 5000, "超市", "购物", "日用"),
             // 外币隔离：USD 10.00 不应混入 CNY 总额
             expenseAt(5, LocalDate.of(2026, 12, 5), 1000, "App Store", "娱乐", "影音会员", currency = "USD")
@@ -84,16 +83,9 @@ class ExpenseAnalyticsAndSearchTest {
         assertEquals("CNY", month.currency)
         assertEquals(listOf("CNY", "USD"), month.availableCurrencies)
         assertEquals(10_000L, month.totalMinor)
-        assertEquals(5_000L, month.previousTotalMinor)
-        assertNotNull(month.deltaPercent)
-        assertEquals(100f, month.deltaPercent!!, 0.1f)
         // 12月10日已过 10 天，日均 = 10000 / 10 = 1000 分
-        assertEquals(1_000L, month.dailyAverageMinor)
+        assertEquals(1_000L, month.trendAverageMinor)
         assertEquals(3, month.expenseCount)
-        assertEquals(2, month.activeDays)
-        assertEquals(5_000L, month.maxExpense?.amountMinor)
-        assertEquals("美团", month.maxExpense?.merchant)
-
         // 分类占比：餐饮 80%、交通 20%，餐饮下二级分类 外卖 5000 / 饮品 3000
         assertEquals(2, month.categories.size)
         assertEquals("餐饮", month.categories[0].primary)
@@ -122,7 +114,7 @@ class ExpenseAnalyticsAndSearchTest {
     }
 
     @Test
-    fun `annual report separates income and expense and calculator evaluates expressions accurately`() {
+    fun `analytics separates income and expense and calculator evaluates expressions accurately`() {
         val records = listOf(
             expenseAt(1, LocalDate.of(2026, 12, 2), 5000, "美团", "餐饮", ""),
             expenseAt(2, LocalDate.of(2026, 12, 5), 80_000, "发薪", "工资", "").copy(
@@ -130,14 +122,6 @@ class ExpenseAnalyticsAndSearchTest {
             ),
             expenseAt(3, LocalDate.of(2026, 11, 10), 12_000, "房东", "住房", "")
         )
-
-        val report = ExpenseAnalytics.computeAnnualReport(records, year = 2026, currency = "CNY", zone = zone)
-        assertEquals(80_000L, report.totalIncomeMinor)
-        assertEquals(17_000L, report.totalExpenseMinor)
-        assertEquals(63_000L, report.totalBalanceMinor)
-        assertEquals(12, report.months.first().month)
-        assertEquals(80_000L, report.months.first().incomeMinor)
-        assertEquals(5_000L, report.months.first().expenseMinor)
 
         val incomeStats = ExpenseAnalytics.compute(
             allExpenses = records,
@@ -242,55 +226,7 @@ class ExpenseAnalyticsAndSearchTest {
     }
 
     @Test
-    fun `analytics computes merchants, channels, top bills, category delta and monthly calendar heatmap`() {
-        val today = LocalDate.of(2026, 12, 10)
-        val expenses = listOf(
-            // 本月（12月，2026-12-01 是星期二 -> heatmapStartOffset = 1）
-            expenseAt(1, LocalDate.of(2026, 12, 2), 1890, "瑞幸咖啡", "餐饮", "饮品", channel = "", account = "微信零钱"),
-            expenseAt(2, LocalDate.of(2026, 12, 5), 2110, "瑞幸咖啡", "餐饮", "饮品", channel = "", account = "微信零钱"),
-            expenseAt(3, LocalDate.of(2026, 12, 5), 6000, "山姆会员店", "购物", "超市", channel = "", account = "招商银行储蓄卡 *1234"),
-            expenseAt(4, LocalDate.of(2026, 12, 9), 2000, "地铁", "交通", "地铁公交", channel = "", account = ""),
-            // 上月（11月）餐饮 2000 -> 本月餐饮 4000，同分类环比 +100%
-            expenseAt(5, LocalDate.of(2026, 11, 8), 2000, "瑞幸咖啡", "餐饮", "饮品", channel = "", account = "微信零钱")
-        )
-
-        val month = ExpenseAnalytics.compute(
-            allExpenses = expenses,
-            periodType = StatsPeriodType.MONTH,
-            offset = 0,
-            today = today,
-            zone = zone
-        )
-
-        // 商户排行：山姆 6000 (1笔) > 瑞幸 4000 (2笔) > 地铁 2000 (1笔)
-        assertEquals(3, month.merchants.size)
-        assertEquals("山姆会员店", month.merchants[0].merchant)
-        assertEquals("瑞幸咖啡", month.merchants[1].merchant)
-        assertEquals(2, month.merchants[1].count)
-        assertEquals(4000L, month.merchants[1].amountMinor)
-
-        // 支付方式分布：招行储蓄卡 6000 > 微信零钱 4000 > 未标注方式 2000
-        assertEquals(3, month.channels.size)
-        assertEquals("招商银行储蓄卡 *1234", month.channels[0].channel)
-        assertEquals("微信零钱", month.channels[1].channel)
-        assertEquals("未标注方式", month.channels[2].channel)
-
-        // 单笔大额排行 Top 10 按金额降序
-        assertEquals(listOf(3L, 2L, 4L, 1L), month.topExpenses.map { it.id })
-
-        // 同分类环比：餐饮 4000 vs 上月 2000 -> +100%
-        val dining = month.categories.first { it.primary == "餐饮" }
-        assertNotNull(dining.deltaPercent)
-        assertEquals(100f, dining.deltaPercent!!, 0.1f)
-
-        // 月度日历热力图：31 天、12月1日周二(offset=1)、已过10天中3天有消费 -> 0消费7天，12月11日起为未来日
-        assertEquals(31, month.heatmapDays.size)
-        assertEquals(1, month.heatmapStartOffset)
-        assertEquals(7, month.zeroSpendDays)
-        assertEquals(1f, month.heatmapDays[4].intensity, 0.01f) // 12月5日为峰值 8110
-        assertFalse(month.heatmapDays[9].isFuture) // 12月10日
-        assertTrue(month.heatmapDays[10].isFuture) // 12月11日
-
+    fun `legacy and hierarchical categories remain compatible`() {
         // 一/二级分类规范化与旧版扁平分类平滑兼容（无「其他」一级桶）
         assertFalse("其他" in CategoryTaxonomy.expenseCategories)
         assertFalse("其他" in CategoryTaxonomy.incomeCategories)
@@ -330,14 +266,14 @@ class ExpenseAnalyticsAndSearchTest {
             val offset = ExpenseAnalytics.latestPeriodOffset(records, period, TransactionType.EXPENSE, today, zone)
             assertEquals(-1, offset)
             val target = ExpenseAnalytics.compute(records, period, requireNotNull(offset), today = today, zone = zone)
-            assertEquals(expense, target.maxExpense)
+            assertEquals(expense, target.categories.single().expenses.single())
             assertEquals(0, ExpenseAnalytics.latestPeriodOffset(records, period, TransactionType.INCOME, today, zone))
             assertNull(ExpenseAnalytics.latestPeriodOffset(listOf(income, future), period, TransactionType.EXPENSE, today, zone))
         }
     }
 
     @Test
-    fun `daily average uses elapsed days for current period and full length for history, trend average matches it`() {
+    fun `trend averages use elapsed days or months and complete historical periods`() {
         val today = LocalDate.of(2026, 12, 10)
         val expenses = listOf(
             expenseAt(1, LocalDate.of(2026, 12, 3), 6_000, "美团", "餐饮", "外卖"),
@@ -346,31 +282,27 @@ class ExpenseAnalyticsAndSearchTest {
             expenseAt(4, LocalDate.of(2026, 3, 8), 3_000, "书店", "学习", "书籍")
         )
 
-        // 本月：10000 ÷ 已过 10 天 = 1000，趋势均值线与摘要日均完全一致（不再是 ÷ 31）
+        // 本月：10000 ÷ 已过 10 天 = 1000
         val current = ExpenseAnalytics.compute(expenses, StatsPeriodType.MONTH, 0, today = today, zone = zone)
         assertEquals(10, current.elapsedDays)
-        assertEquals(1_000L, current.dailyAverageMinor)
-        assertEquals(current.dailyAverageMinor, current.trendAverageMinor)
+        assertEquals(1_000L, current.trendAverageMinor)
         assertTrue(current.isCurrentPeriod)
 
         // 历史月（11 月）：9000 ÷ 30 天 = 300
         val previous = ExpenseAnalytics.compute(expenses, StatsPeriodType.MONTH, -1, today = today, zone = zone)
         assertEquals(30, previous.elapsedDays)
-        assertEquals(300L, previous.dailyAverageMinor)
-        assertEquals(previous.dailyAverageMinor, previous.trendAverageMinor)
+        assertEquals(300L, previous.trendAverageMinor)
         assertFalse(previous.isCurrentPeriod)
         assertEquals("2026年11月", ExpenseAnalytics.periodLabel(StatsPeriodType.MONTH, -1, today = today, zone = zone))
 
         // 本周（12/7 周一 – 12/13）：12/9 的 4000 ÷ 已过 4 天 = 1000
         val week = ExpenseAnalytics.compute(expenses, StatsPeriodType.WEEK, 0, today = today, zone = zone)
         assertEquals(4, week.elapsedDays)
-        assertEquals(1_000L, week.dailyAverageMinor)
-        assertEquals(week.dailyAverageMinor, week.trendAverageMinor)
+        assertEquals(1_000L, week.trendAverageMinor)
 
-        // 年视图：日均 = 22000 ÷ 已过 344 天；趋势按月分桶，均值线为月均 = 22000 ÷ 12
+        // 年视图：趋势按月分桶，月均 = 22000 ÷ 12
         val year = ExpenseAnalytics.compute(expenses, StatsPeriodType.YEAR, 0, today = today, zone = zone)
         assertEquals(344, year.elapsedDays)
-        assertEquals(22_000L / 344L, year.dailyAverageMinor)
         assertEquals(22_000L / 12L, year.trendAverageMinor)
 
         // 年中（6/15）查看当年：月均分母为已过 6 个月
@@ -392,70 +324,92 @@ class ExpenseAnalyticsAndSearchTest {
     }
 
     @Test
-    fun monthSwitchUsesComparableDaysAndIsolatesFutureEntriesAndCurrency() {
-        val today = LocalDate.of(2026, 12, 10)
+    fun categoryShareAndTrendStayFixedWhileFilteringOrSortingBills() {
+        val today = LocalDate.of(2026, 12, 12)
+        val lunch = expenseAt(1, today, 8500, "南街小馆", "餐饮", "正餐")
+        val dinner = expenseAt(2, today, 5200, "热汤面馆", "餐饮", "外卖")
+            .copy(occurredAt = lunch.occurredAt + 3600000)
         val records = listOf(
-            expenseAt(1, today, 3000, "咖啡店", "餐饮", ""),
-            expenseAt(2, today.plusDays(1), 900, "咖啡店", "餐饮", ""),
-            expenseAt(3, today.minusMonths(1), 2500, "咖啡店", "餐饮", ""),
-            expenseAt(4, today.minusMonths(1).plusDays(1), 10000, "咖啡店", "餐饮", ""),
-            expenseAt(5, today.minusYears(1), 4000, "咖啡店", "餐饮", ""),
-            expenseAt(6, today.minusYears(1), 600, "车站", "交通", ""),
-            expenseAt(7, today.minusYears(1), 200, "咖啡店", "餐饮", "", currency = "USD"),
-            expenseAt(8, today.minusYears(1), 300, "咖啡店", "餐饮", "").copy(isRefunded = true)
+            lunch, dinner, lunch.copy(id = 3, categoryPrimary = "购物"),
+            lunch.copy(id = 4, currency = "USD"), lunch.copy(id = 5, isRefunded = true),
+            lunch.copy(id = 6, transactionType = TransactionType.INCOME)
         )
-        fun summary(year: Boolean) = ExpenseAnalytics.compute(records, StatsPeriodType.MONTH, 0,
-            today = today, zone = zone, compareLastYear = year)
-        val month = summary(false)
-        assertEquals(3900L, month.totalMinor)
-        assertEquals(3000L, month.comparableTotalMinor)
-        assertEquals(500L, month.deltaMinor)
-        assertEquals(20f, month.deltaPercent!!, 0.01f)
-        assertEquals(10, month.previousTrend.size)
-        assertEquals(2500L, month.previousTrend.last().amountMinor)
-        val year = summary(true)
-        assertEquals(4600L, year.previousTotalMinor)
-        assertEquals(-1600L, year.deltaMinor)
-        assertEquals(600L, year.previousOnlyCategories["交通"])
-        assertEquals(-25f, year.categories.single().deltaPercent!!, 0.01f)
-        assertEquals(4600L, year.previousTrend.sumOf { it.amountMinor })
+        val summary = ExpenseAnalytics.compute(
+            records, StatsPeriodType.MONTH, 0, primary = "餐饮", today = today, zone = zone
+        )
+        val dining = summary.categories.single()
+        assertEquals(13700L, summary.totalMinor)
+        assertEquals(1142L, summary.trendAverageMinor)
+        assertEquals(2, summary.expenseCount)
+        assertEquals(13700L, summary.trendBuckets[11].amountMinor)
+        assertEquals(1, summary.trendBuckets.count { it.amountMinor > 0 })
+        assertEquals(listOf("正餐", "外卖"), dining.secondaries.map { it.secondary })
+        assertEquals(52f / 137, dining.secondaries.last().percentage, .0001f)
+        assertEquals(listOf(lunch, dinner), dining.bills(null, byTime = false))
+        assertEquals(listOf(dinner, lunch), dining.bills(null, byTime = true))
+        assertEquals(listOf(dinner), dining.bills("外卖", byTime = false))
+        assertEquals(13700L, dining.amountMinor)
     }
 
     @Test
-    fun comparableRangesRespectShortMonthsLeapDaysAndFullHistoricalMonths() {
-        val march = LocalDate.of(2024, 3, 31)
-        val feb = expenseAt(1, LocalDate.of(2024, 2, 29), 1000, "车站", "交通", "")
-        val jan = expenseAt(2, LocalDate.of(2024, 1, 31), 2000, "车站", "交通", "")
-        val records = listOf(feb, jan)
-        val current = ExpenseAnalytics.compute(records, StatsPeriodType.MONTH, 0, today = march, zone = zone)
-        assertEquals(29, current.previousTrend.size)
-        assertEquals(1000L, current.previousTotalMinor)
-        val history = ExpenseAnalytics.compute(records, StatsPeriodType.MONTH, -1, today = march, zone = zone)
-        assertEquals(31, history.previousTrend.size)
-        assertEquals(2000L, history.previousTotalMinor)
-        val leap = LocalDate.of(2024, 2, 29)
-        val prior = listOf(expenseAt(3, leap.minusYears(1), 600, "车站", "交通", ""),
-            expenseAt(4, LocalDate.of(2023, 3, 1), 400, "车站", "交通", ""))
-        val year = ExpenseAnalytics.compute(prior + feb, StatsPeriodType.YEAR, 0, today = leap, zone = zone)
-        assertEquals(600L, year.previousTotalMinor)
-        assertEquals(2, year.previousTrend.size)
-        assertEquals(400L, year.deltaMinor)
+    fun categoryDoesNotSwitchCurrencyWhenBrowsingHistory() {
+        val today = LocalDate.of(2026, 12, 12)
+        val records = listOf(
+            expenseAt(1, today.minusMonths(1), 5200, "西餐", "餐饮", "", currency = "USD"),
+            expenseAt(2, today.minusMonths(1), 1800, "车票", "交通", "")
+        )
+        val summary = ExpenseAnalytics.compute(
+            records, StatsPeriodType.MONTH, -1, primary = "餐饮", today = today, zone = zone
+        )
+        assertEquals("CNY", summary.currency)
+        assertEquals(0, summary.expenseCount)
+        assertTrue(summary.categories.isEmpty())
+        assertTrue(summary.trendBuckets.all { it.expenses.isEmpty() })
+        val dollars = ExpenseAnalytics.compute(
+            records, StatsPeriodType.MONTH, -1, "USD", primary = "餐饮", today = today, zone = zone
+        )
+        assertEquals(5200L, dollars.totalMinor)
+        assertEquals(30, dollars.trendBuckets.size)
     }
 
     @Test
-    fun newYearWeekIncomeComparesMondayThroughTodayOnly() {
-        val today = LocalDate.of(2026, 1, 1)
-        val incomes = listOf(0L, -3L, -7L, -6L, -10L).map {
-            expenseAt(it + 20, today.plusDays(it), 500, "公司", "工资", "").copy(transactionType = TransactionType.INCOME)
+    fun emptySubcategoriesAndEditedRefundedBillsRegroupWithoutLoss() {
+        val today = LocalDate.of(2026, 12, 12)
+        val base = expenseAt(1, today, 4500, "面馆", "餐饮", "")
+        val partial = base.copy(id = 2, categorySecondary = "  ", amountMinor = 3000, refundedAmountMinor = 1500)
+        val drink = base.copy(id = 3, categorySecondary = "饮品", amountMinor = 1200)
+        fun group(vararg records: Expense) = ExpenseAnalytics.compute(
+            records.toList(), StatsPeriodType.WEEK, 0, primary = "餐饮", today = today, zone = zone
+        ).categories.single()
+        val all = group(base, partial, drink)
+        assertEquals(8700L, all.amountMinor)
+        assertEquals(2, all.bills("未分类", false).size)
+        assertEquals(7500L, all.secondaries.first().amountMinor)
+        val edited = group(base.copy(categoryPrimary = "购物"), partial.copy(isRefunded = true), drink)
+        assertEquals(listOf(drink), edited.bills(null, false))
+        assertEquals(1f, edited.secondaries.single().percentage, .0001f)
+    }
+
+    @Test
+    fun leapDaysAndCrossYearWeeksKeepOnlyTheirOwnDates() {
+        val today = LocalDate.of(2024, 3, 31)
+        val feb = expenseAt(1, LocalDate.of(2024, 2, 29), 2900, "商店", "购物", "")
+        val history = ExpenseAnalytics.compute(listOf(feb), StatsPeriodType.MONTH, -1, today = today, zone = zone)
+        assertEquals(29, history.trendBuckets.size)
+        assertEquals(100L, history.trendAverageMinor)
+        assertEquals(2900L, history.trendBuckets.last().amountMinor)
+        val jan = LocalDate.of(2026, 1, 1)
+        val records = listOf(-4L, -3L, 0L).map { day ->
+            expenseAt(day + 5, jan.plusDays(day), 900, "公司", "工资", "")
+                .copy(transactionType = TransactionType.INCOME)
         }
-        val week = ExpenseAnalytics.compute(incomes, StatsPeriodType.WEEK, 0, transactionType = TransactionType.INCOME,
-            today = today, zone = zone)
-        assertEquals(1000L, week.totalMinor)
-        assertEquals(1000L, week.previousTotalMinor)
-        assertEquals(4, week.previousTrend.size)
-        assertEquals(0L, week.deltaMinor)
-        val none = ExpenseAnalytics.compute(incomes, StatsPeriodType.WEEK, 0, today = today, zone = zone)
-        assertTrue(none.previousTrend.isEmpty())
-        assertNull(none.deltaPercent)
+        val week = ExpenseAnalytics.compute(
+            records, StatsPeriodType.WEEK, 0, transactionType = TransactionType.INCOME,
+            today = jan, zone = zone, primary = "工资"
+        )
+        assertEquals(1800L, week.totalMinor)
+        assertEquals(450L, week.trendAverageMinor)
+        assertEquals(900L, week.trendBuckets.first().amountMinor)
+        assertEquals(900L, week.trendBuckets[3].amountMinor)
     }
 }

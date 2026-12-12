@@ -9,6 +9,8 @@ import com.solstice.ledger.feature.stats.StatsPeriodType.YEAR
 import com.solstice.ledger.feature.stats.YEARS_PER_PAGE
 import com.solstice.ledger.feature.stats.calendarWeekStarts
 import com.solstice.ledger.feature.stats.yearPageEnd
+import com.solstice.ledger.feature.stats.trendIndex
+import com.solstice.ledger.feature.stats.trendValue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -112,5 +114,37 @@ class StatsPeriodSelectionTest {
         assertEquals(-3, selection.offset(WEEK, january))
         assertEquals(-1, selection.offset(MONTH, january))
         assertEquals(-1, selection.offset(YEAR, january))
+    }
+
+    @Test
+    fun categoryCopiesCalendarSelectionsWithoutWritingToHome() {
+        val home = StatsPeriodSelection(december, today)
+        home.select(WEEK, -9, today) { error("Changed shared month") }
+        home.select(YEAR, -2, today) { error("Changed shared month") }
+        var detail = StatsPeriodSelection(home.month, today, home.weekStart, home.year)
+        assertEquals(-9, detail.offset(WEEK, today))
+        assertEquals(-2, detail.offset(YEAR, today))
+        detail.select(WEEK, -1, today) { error("Changed shared month") }
+        detail.select(MONTH, -1, today) { detail = StatsPeriodSelection(it, today) }
+        assertEquals(november, detail.month)
+        assertEquals(december, home.month)
+        assertEquals(-9, home.offset(WEEK, today))
+        assertEquals(-2, home.offset(YEAR, today))
+    }
+
+    @Test
+    fun trendSelectionUsesTheDrawnInsetsAndClampsAtTheEdges() {
+        for (count in listOf(7, 12, 28, 29, 30, 31)) {
+            val last = count - 1
+            for (index in 0..last) {
+                val x = 12f + 256f * index / last
+                assertEquals(index, trendIndex(x, 280f, 12f, last))
+            }
+            assertEquals(0, trendIndex(-10f, 280f, 12f, last))
+            assertEquals(last, trendIndex(300f, 280f, 12f, last))
+        }
+        val heights = listOf(0f, 1f, 0f)
+        assertEquals(.5f, trendValue(heights, .25f), .001f)
+        assertEquals(1f, trendValue(heights, .5f), .001f)
     }
 }
