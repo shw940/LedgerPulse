@@ -27,8 +27,12 @@ class SettingsRepository(context: Context) {
         }
     }
 
+    fun setMonitored(packageName: String, enabled: Boolean) = update { settings ->
+        val packages = settings.monitoredPackages
+        settings.copy(monitoredPackages = if (enabled) packages + packageName else packages - packageName)
+    }
+
     private fun load(): AiSettings {
-        // 收口为 DeepSeek 专属 OpenAI 兼容协议，保留既有 API Key 与自定义 Base URL
         val protocol = AiProtocol.OPENAI_COMPATIBLE
         val baseUrl = prefs.getString(KEY_MODEL_BASE_URL, null)
             ?: prefs.getString(LEGACY_TEXT_BASE_URL, null)

@@ -6,9 +6,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-/**
- * 正统 Google Material Design 3 (MD3) 基准字阶（金额与统计数字保留 tnum 等宽特性）。
- */
+/** 金额使用等宽数字，避免变化时左右跳动。 */
 val ExpressiveTypography = Typography(
     displayMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,

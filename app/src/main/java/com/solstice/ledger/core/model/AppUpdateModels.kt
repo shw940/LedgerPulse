@@ -31,6 +31,8 @@ data class ReleaseInfo(
 
 @Immutable
 sealed interface AppUpdateUiState {
+    val release: ReleaseInfo? get() = null
+    val currentVersion: String get() = ""
     data object Idle : AppUpdateUiState
 
     data class Checking(
@@ -38,19 +40,19 @@ sealed interface AppUpdateUiState {
     ) : AppUpdateUiState
 
     data class UpToDate(
-        val currentVersion: String,
+        override val currentVersion: String,
         val checkedAt: Long
     ) : AppUpdateUiState
 
     data class Available(
-        val release: ReleaseInfo,
-        val currentVersion: String,
+        override val release: ReleaseInfo,
+        override val currentVersion: String,
         val cachedApkPath: String? = null
     ) : AppUpdateUiState
 
     data class Downloading(
-        val release: ReleaseInfo,
-        val currentVersion: String,
+        override val release: ReleaseInfo,
+        override val currentVersion: String,
         val downloadedBytes: Long,
         val totalBytes: Long
     ) : AppUpdateUiState {
@@ -63,15 +65,15 @@ sealed interface AppUpdateUiState {
     }
 
     data class ReadyToInstall(
-        val release: ReleaseInfo,
-        val currentVersion: String,
+        override val release: ReleaseInfo,
+        override val currentVersion: String,
         val apkFilePath: String
     ) : AppUpdateUiState
 
     data class Error(
         val message: String,
-        val release: ReleaseInfo? = null,
-        val currentVersion: String = "",
+        override val release: ReleaseInfo? = null,
+        override val currentVersion: String = "",
         val fallbackUrl: String = AppUpdateConfig.RELEASES_WEB_URL
     ) : AppUpdateUiState
 }

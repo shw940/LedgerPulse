@@ -13,12 +13,7 @@ import com.solstice.ledger.feature.autocapture.NotificationPreFilter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-/**
- * 可选原生银行短信直收广播接收器：
- * - 补齐国产 ROM 静默折叠银行通知短信时的漏单问题；
- * - 仅在用户主动开启「银行短信直收」且已授予 RECEIVE_SMS 权限时生效；
- * - 100% 本地预过滤拦截验证码与噪音，正文仅在内存中流转，配合 NotificationDeduplicator 与通知栏双通道去重。
- */
+/** 银行短信和通知可能来自同一笔交易，交由交易管线去重。 */
 class SmsTransactionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
@@ -58,7 +53,7 @@ class SmsTransactionReceiver : BroadcastReceiver() {
             sourceType = EvidenceSourceType.SMS
         )
 
-        // 先走纯内存预过滤（100% 本地拦截验证码、无金额短信与噪音），无关短信绝不申请唤醒锁
+        // 先过滤无关短信，避免唤醒设备。
         val filter = NotificationPreFilter.evaluate(input, settings)
         if (!filter.allowed) {
             AppLogger.d("PreFilter", "短信跳过：${filter.reason} 字数=${body.length}")

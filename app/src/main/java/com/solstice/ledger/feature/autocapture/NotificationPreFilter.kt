@@ -9,10 +9,6 @@ data class PreFilterResult(
     val reason: String
 )
 
-/**
- * AI 调用前预过滤：
- * 自动忽略验证码、聊天噪音和无金额推送，兼容符号前缀（¥18.90）、币种前缀（RMB 18.90 / 人民币18.90 / USD 9.99）与单位后缀（18.90元）。
- */
 object NotificationPreFilter {
 
     private val amountPattern = Regex(
@@ -42,9 +38,9 @@ object NotificationPreFilter {
 
     private val incompleteRefund = Regex("申请|审核|退款中|失败|待退款|预计|处理中|退款进度|理赔|返现")
     fun isRefund(text: String) = refundSignal.containsMatchIn(text) && !incompleteRefund.containsMatchIn(text)
-    fun isExcluded(text: String) = (refundSignal.containsMatchIn(text) && !isRefund(text)) || isIncome(text)
-
-    private fun isIncome(text: String) = !isRefund(text) && incoming.containsMatchIn(text)
+    fun isExcluded(text: String): Boolean =
+        if (refundSignal.containsMatchIn(text)) incompleteRefund.containsMatchIn(text)
+        else incoming.containsMatchIn(text)
 
     fun containsAmount(text: String, amount: Long): Boolean = amountPattern.findAll(text).any { match ->
         val number = match.value.filter { it.isDigit() || it == '.' }

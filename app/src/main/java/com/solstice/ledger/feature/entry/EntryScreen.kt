@@ -215,10 +215,10 @@ internal fun EntryScreen(
                 leadingIcon = { Icon(Icons.Rounded.EditNote, null) }, shape = MaterialTheme.shapes.large)
             if (fixed) {
                 Text(when {
-                    original != null -> "修改从今天生效，已入账的账单不变。"
+                    original != null -> "修改从今天生效，历史账单不变。"
                     LedgerTimeFormatters.toLocalDate(draft.occurredAt) < LocalDate.now() ->
-                        "起始时间已过，历史各期也会列为待确认。确认后才计入支出。"
-                    else -> "保存后加入固定支出清单，到期确认后才计入支出。"
+                        "过去的各期也需确认后才入账。"
+                    else -> "到期确认后才入账。"
                 }, Modifier.padding(vertical = 6.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 if (original != null) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -239,7 +239,7 @@ internal fun EntryScreen(
         onConfirm = { update(draft.copy(occurredAt = it)) }, onDismiss = { showDate = false })
     if (deleting && original != null) AlertDialog(onDismissRequest = { deleting = false },
         title = { Text("删除固定支出计划？") },
-        text = { Text("删除「${original.title()}」的重复安排，保留已入账的账单。") },
+        text = { Text("删除「${original.title()}」后，已入账的账单会保留。") },
         confirmButton = { TextButton(onClick = { deleting = false; submit { onRemovePlan(original) } }) { Text("删除计划") } },
         dismissButton = { TextButton(onClick = { deleting = false }) { Text("取消") } })
 }
@@ -307,7 +307,7 @@ private fun EntryAmount(expression: String, currency: String, onCurrency: (Strin
                 val result = LedgerCalculator.evaluateToMinor(expr)
                 Text(result?.let { "= ${MoneyFormatters.formatAmount(it, currency)}" } ?: "请输入大于 0 的金额",
                     Modifier.padding(vertical = 8.dp), color = colors.primary)
-                EntryKeypad(expr, { calculation = it }, "完成", true) {
+                EntryKeypad(expr, { calculation = it }) {
                     if (result != null && !expr.endsWith('+') && !expr.endsWith('-')) {
                         onChange(LedgerCalculator.formatMinor(result, currency))
                         calculation = null
@@ -320,7 +320,7 @@ private fun EntryAmount(expression: String, currency: String, onCurrency: (Strin
 
 @Composable
 private fun EntryKeypad(
-    expression: String, onChange: (String) -> Unit, submitLabel: String, enabled: Boolean, onSubmit: () -> Unit
+    expression: String, onChange: (String) -> Unit, onSubmit: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val haptics = rememberLedgerHaptics()
@@ -347,24 +347,24 @@ private fun EntryKeypad(
                     val key = if (col < 3) rows[row][col] else "<+!"[row]
                     val submit = key == '!'
                     val tone = when {
-                        submit && enabled -> colors.primary
+                        submit -> colors.primary
                         key in "<+-" -> lerp(colors.surfaceContainer, colors.primary, .09f)
                         else -> colors.surface
                     }
                     val ink = when {
-                        submit && enabled -> colors.onPrimary
+                        submit -> colors.onPrimary
                         key in "<+-" -> colors.primary
                         else -> colors.onSurface
                     }
                     val interaction = remember { MutableInteractionSource() }
                     Box(Modifier.fillMaxWidth().height(if (submit) height * 2 + spacing else height)
                         .pressScaleEffect(interaction).clip(RoundedCornerShape(15.dp)).background(tone)
-                        .clickable(interaction, ripple(), enabled = enabled, role = Role.Button) {
+                        .clickable(interaction, ripple(), role = Role.Button) {
                             if (submit) onSubmit() else input(key)
                         }, contentAlignment = Alignment.Center) {
                         when (key) {
                             '<' -> Icon(Icons.AutoMirrored.Rounded.Backspace, "退格", Modifier.size(20.dp), tint = ink)
-                            '!' -> Text(submitLabel, style = MaterialTheme.typography.titleMedium,
+                            '!' -> Text("完成", style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold, color = ink)
                             else -> Text(if (key == '-') "−" else key.toString(),
                                 style = MaterialTheme.typography.headlineSmall, color = ink)

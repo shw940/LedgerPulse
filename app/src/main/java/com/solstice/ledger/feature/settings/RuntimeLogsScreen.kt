@@ -46,7 +46,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SaveAlt
@@ -304,7 +303,6 @@ fun RuntimeLogsScreen(
                 .imePadding()
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // 搜索条
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -343,7 +341,7 @@ fun RuntimeLogsScreen(
                                 ) {
                                     if (query.isEmpty()) {
                                         Text(
-                                            text = "搜索关键词或模块（如 AI、Pipeline）",
+                                            text = "搜索日志或模块",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -367,7 +365,6 @@ fun RuntimeLogsScreen(
                     }
                 }
 
-                // 级别筛选芯片
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -394,7 +391,6 @@ fun RuntimeLogsScreen(
                     }
                 }
 
-                // 汇总条
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -405,7 +401,7 @@ fun RuntimeLogsScreen(
                     val countText = if (filteredEntries.size == allEntries.size) {
                         "共 ${allEntries.size} 条"
                     } else {
-                        "显示 ${filteredEntries.size} / ${allEntries.size} 条"
+                        "${filteredEntries.size} / ${allEntries.size} 条"
                     }
                     Text(
                         text = countText,
@@ -427,25 +423,10 @@ fun RuntimeLogsScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Description,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(40.dp)
-                        )
                         Text(
-                            text = if (allEntries.isEmpty()) "暂无运行日志" else "当前筛选无匹配日志",
+                            text = if (allEntries.isEmpty()) "暂无运行日志" else "没有匹配的日志",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = if (allEntries.isEmpty()) {
-                                "后台监听、AI 识别和异常信息会自动记录在这里"
-                            } else {
-                                "试试切换到「全部」或更换搜索词"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 } else {
@@ -500,7 +481,6 @@ fun RuntimeLogsScreen(
                 }
             }
 
-            // 一键滚到底部按钮
             AnimatedVisibility(
                 visible = filteredEntries.isNotEmpty() && !isAtBottom,
                 enter = fadeIn(LedgerMotion.fadeSpec()) + scaleIn(LedgerMotion.enterSpec(), initialScale = 0.85f),
@@ -532,7 +512,7 @@ fun RuntimeLogsScreen(
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
             title = { Text("清空运行日志？") },
-            text = { Text("将删除本机保存的全部运行日志，不影响已记录的账单。") },
+            text = { Text("本机日志将全部删除，账单不受影响。") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -672,7 +652,7 @@ private fun RuntimeLogRow(
                 }
             } else {
                 Text(
-                    text = "点击展开详情 / 堆栈",
+                    text = "展开详情",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )

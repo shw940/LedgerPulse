@@ -1,14 +1,6 @@
 package com.solstice.ledger.core.design
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,11 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -57,6 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,11 +61,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/**
- * DeepSeek 多模态模型配置表单（设置「AI 模型」页与首次引导共用）。
- * 保存门禁：当前草稿必须先通过 16×16 红图多模态测试（signature 一致）才能保存。
- * 提示消息通过 [onNotice] 交给外层 Scaffold 的 SnackbarHost 显示，避免随列表滚走。
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiModelConfigForm(
@@ -93,7 +79,6 @@ fun AiModelConfigForm(
     var modelId by remember(saved.modelId) { mutableStateOf(saved.modelId) }
     var cachedModels by remember(saved.cachedModels) { mutableStateOf(saved.cachedModels) }
 
-    // 强校验门禁：记录最近一次通过多模态校验的配置签名
     var verifiedSignature by remember { mutableStateOf<String?>(null) }
     var lastTestError by remember { mutableStateOf<String?>(null) }
 
@@ -109,8 +94,9 @@ fun AiModelConfigForm(
         modelId = modelId.trim(),
         cachedModels = cachedModels
     )
-    val isDraftVerified = verifiedSignature != null && verifiedSignature == currentDraft.signature()
-    val isSameAsSaved = currentDraft.signature() == saved.signature() && saved.isConfigured
+    val signature = currentDraft.signature()
+    val isDraftVerified = verifiedSignature == signature
+    val isSameAsSaved = saved.isConfigured && signature == saved.signature()
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -142,7 +128,6 @@ fun AiModelConfigForm(
                 },
                 label = { Text("Base URL") },
                 placeholder = { Text(protocol.defaultBaseUrl) },
-                // 仅在使用代理地址时展示最终请求地址，官方地址不打扰
                 supportingText = resolvedPreview?.let { preview ->
                     { Text(preview, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 },
@@ -201,7 +186,7 @@ fun AiModelConfigForm(
                                 }
                                 showModelPicker = true
                             }.onFailure { err ->
-                                onNotice("获取失败：${err.message}")
+                                onNotice(err.message ?: "无法获取模型列表")
                             }
                         } finally {
                             isFetchingModels = false
@@ -217,66 +202,31 @@ fun AiModelConfigForm(
                 Text("获取模型列表")
             }
 
-            // 门禁状态行（图标 + 语义色 + 文字），状态切换时淡入淡出
-            val gate = when {
-                isTesting -> GateState.TESTING
-                isDraftVerified -> GateState.VERIFIED
-                !lastTestError.isNullOrBlank() -> GateState.FAILED
-                isSameAsSaved -> GateState.SAVED
-                else -> GateState.NEED_TEST
+            val error = lastTestError
+            val status = when {
+                isTesting -> "正在测试图片识别…"
+                isDraftVerified -> "测试通过，保存后生效"
+                error != null -> error
+                isSameAsSaved -> "已连接"
+                else -> "测试通过后才能保存"
             }
-            AnimatedContent(
-                targetState = gate to lastTestError,
-                transitionSpec = {
-                    fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith
-                        fadeOut(LedgerMotion.fadeSpec()) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
-                },
-                label = "model_gate_status"
-            ) { (state, error) ->
-                val color = when (state) {
-                    GateState.VERIFIED, GateState.SAVED -> MaterialTheme.colorScheme.primary
-                    GateState.FAILED -> MaterialTheme.colorScheme.error
-                    GateState.NEED_TEST, GateState.TESTING -> MaterialTheme.colorScheme.onSurfaceVariant
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+            ) {
+                if (isTesting) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (state == GateState.TESTING) {
-                        Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        }
-                    } else {
-                        val iconEnter = if (state == GateState.VERIFIED) {
-                            scaleIn(LedgerMotion.enterSpec(LedgerMotion.SHORT), initialScale = 0.6f) +
-                                fadeIn(LedgerMotion.fadeSpec())
-                        } else {
-                            EnterTransition.None
-                        }
-                        Icon(
-                            imageVector = when (state) {
-                                GateState.VERIFIED, GateState.SAVED -> Icons.Rounded.CheckCircleOutline
-                                GateState.FAILED -> Icons.Rounded.ErrorOutline
-                                else -> Icons.Rounded.Info
-                            },
-                            contentDescription = null,
-                            tint = color,
-                            modifier = Modifier.size(18.dp).animateEnterExit(enter = iconEnter)
-                        )
+                Text(
+                    text = status,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = when {
+                        error != null -> MaterialTheme.colorScheme.error
+                        isDraftVerified || isSameAsSaved -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
-                    Text(
-                        text = when (state) {
-                            GateState.TESTING -> "正在发送 16×16 测试图…"
-                            GateState.VERIFIED -> "测试通过，保存后生效"
-                            GateState.FAILED -> error.orEmpty()
-                            GateState.SAVED -> "已连接"
-                            GateState.NEED_TEST -> "测试连接通过后才能保存"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = color
-                    )
-                }
+                )
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -285,9 +235,6 @@ fun AiModelConfigForm(
                     onClick = {
                         if (isTesting) {
                             testJob?.cancel()
-                            testJob = null
-                            isTesting = false
-                            lastTestError = "已取消测试"
                             return@OutlinedButton
                         }
                         val snapshot = currentDraft
@@ -295,18 +242,13 @@ fun AiModelConfigForm(
                             isTesting = true
                             lastTestError = null
                             try {
-                                val res = onTestMultimodalConnection(snapshot)
-                                res.onSuccess { msg ->
+                                onTestMultimodalConnection(snapshot).onSuccess {
                                     verifiedSignature = snapshot.signature()
-                                    onNotice(msg)
                                 }.onFailure { err ->
                                     if (err is CancellationException) throw err
                                     verifiedSignature = null
-                                    lastTestError = err.message ?: "多模态测试失败"
-                                    onNotice("测试失败：${err.message}")
+                                    lastTestError = err.message?.takeIf { it.isNotBlank() } ?: "连接测试失败"
                                 }
-                            } catch (_: CancellationException) {
-                                // 用户主动取消
                             } finally {
                                 isTesting = false
                                 testJob = null
@@ -318,25 +260,14 @@ fun AiModelConfigForm(
                     Text(if (isTesting) "取消测试" else "测试连接")
                 }
 
-                val canSave = isDraftVerified && !isTesting
-                val saveButtonColors = ButtonDefaults.buttonColors()
-                val saveContainerColor by animateColorAsState(
-                    targetValue = if (canSave) saveButtonColors.containerColor else saveButtonColors.disabledContainerColor,
-                    animationSpec = LedgerMotion.fadeSpec(),
-                    label = "model_save_container"
-                )
                 Button(
-                    enabled = canSave,
+                    enabled = isDraftVerified && !isTesting,
                     onClick = {
                         onUpdateSettings { it.copy(modelConfig = currentDraft) }
                         verifiedSignature = null
                         onNotice("已保存模型配置")
                     },
-                    modifier = Modifier.weight(1f),
-                    colors = saveButtonColors.copy(
-                        containerColor = saveContainerColor,
-                        disabledContainerColor = saveContainerColor
-                    )
+                    modifier = Modifier.weight(1f)
                 ) {
                     Text("保存")
                 }
@@ -436,18 +367,4 @@ fun AiModelConfigForm(
     }
 }
 
-private enum class GateState { TESTING, VERIFIED, FAILED, SAVED, NEED_TEST }
-
 private const val INVALID_URL = "地址格式无效"
-
-/** 入口列表「AI 模型」摘要：避免模型名里已含 DeepSeek 时重复出现 */
-internal fun aiModelSummary(settings: AiSettings): String {
-    val config = settings.modelConfig
-    if (!config.isConfigured) return "DeepSeek · 未配置"
-    val model = config.modelId.trim()
-    return if (model.contains("deepseek", ignoreCase = true)) {
-        "$model · 已连接"
-    } else {
-        "DeepSeek · $model · 已连接"
-    }
-}

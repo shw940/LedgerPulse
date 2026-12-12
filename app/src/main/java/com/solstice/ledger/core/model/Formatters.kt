@@ -30,21 +30,14 @@ object MoneyFormatters {
         CurrencyOption(code = "GBP", symbol = "£", nameZh = "英镑")
     )
 
-    fun currencySymbol(currency: String): String = when (currency.uppercase(Locale.ROOT)) {
-        "CNY", "RMB" -> "¥"
-        "USD" -> "$"
-        "EUR" -> "€"
-        "JPY" -> "JP¥"
-        "HKD" -> "HK$"
-        "GBP" -> "£"
-        else -> "$currency "
+    private val currencySymbols = supportedCurrencies.associate { it.code to it.symbol }
+
+    fun currencySymbol(currency: String): String {
+        val code = currency.uppercase(Locale.ROOT)
+        return currencySymbols[if (code == "RMB") "CNY" else code] ?: "$currency "
     }
 
-    /**
-     * 记账页/详情页胶囊按钮简短标识：
-     * - 单字符符号拼标准三字码（如 ¥ CNY、$ USD、€ EUR、£ GBP）；
-     * - 自带地区前缀的符号直接展示（如 HK$、JP¥），避免 HK$ HKD / JP¥ JPY 重复拼接。
-     */
+    // HK$ 和 JP¥ 已带地区前缀，无需再拼币种代码。
     fun currencyChipLabel(currency: String): String {
         val code = currency.uppercase(Locale.ROOT).ifBlank { "CNY" }
         val sym = currencySymbol(code).trim()
@@ -98,7 +91,7 @@ object LedgerTimeFormatters {
     private val timeWithSec = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.CHINA)
     private val dateTime = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.CHINA)
     private val fullDateTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
-    private val dayHeader = DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)
+    private val dayHeader = DateTimeFormatter.ofPattern("M月d日 E", Locale.CHINA)
     private val monthTitle = DateTimeFormatter.ofPattern("yyyy年M月", Locale.CHINA)
 
     fun formatTime(epochMillis: Long): String =
@@ -116,12 +109,12 @@ object LedgerTimeFormatters {
     fun toLocalDate(epochMillis: Long): LocalDate =
         Instant.ofEpochMilli(epochMillis).atZone(zone).toLocalDate()
 
-    fun formatDayHeader(date: LocalDate): String {
-        val today = LocalDate.now(zone)
+    fun formatDayHeader(date: LocalDate, today: LocalDate = LocalDate.now(zone)): String {
+        val label = date.format(dayHeader)
         return when (date) {
-            today -> "今天 · ${date.format(dayHeader)}"
-            today.minusDays(1) -> "昨天 · ${date.format(dayHeader)}"
-            else -> date.format(dayHeader)
+            today -> "今天 · $label"
+            today.minusDays(1) -> "昨天 · $label"
+            else -> label
         }
     }
 

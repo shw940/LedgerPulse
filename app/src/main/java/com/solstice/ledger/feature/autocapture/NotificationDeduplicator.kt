@@ -12,14 +12,7 @@ data class DedupResult(
     val exactKey: String
 )
 
-/**
- * 通知与短信双通道去重（发生在调用 DeepSeek Agent 之前）：
- * 1. 过滤 Android 群组汇总通知与常驻通知；
- * 2. 去重精确 OS 重推（相同 packageName + notificationKey + postTime + 内容指纹）以及 3 秒短防抖重复回调；
- * 3. 当事件来自原生短信广播或系统短信 App 通知时，额外执行 30 秒「跨通道短信正文去重」，
- *    防止同一条银行短信同时触发通知栏与 RECEIVE_SMS 广播而消耗双倍 API；
- * 4. 绝不拦截间隔数十秒的真实连续消费（复杂情况一律交给 DeepSeek Agent 语义查库判断）。
- */
+/** 先按事件键过滤重复回调，再按正文识别同一条短信的广播与通知。 */
 class NotificationDeduplicator(
     private val store: LedgerStore,
     private val shortDebounceWindowMs: Long = 3_000L,
@@ -55,9 +48,8 @@ class NotificationDeduplicator(
             return DedupResult(true, "3秒防抖窗口重复通知去重", contentFingerprint, exactKey)
         }
 
-        // 双通道短信去重：同一条银行短信同时经过通知栏和原生短信广播时，按规范化正文去重
-        val isSmsChannel = input.sourceType == EvidenceSourceType.SMS || isSmsAppPackage(input.packageName)
         val broadcast = input.sourceType == EvidenceSourceType.SMS
+        val isSmsChannel = broadcast || isSmsAppPackage(input.packageName)
         val smsBodyFingerprint = if (isSmsChannel && normBody.isNotBlank()) {
             sha256("sms_body|$broadcast|$normBody")
         } else null
@@ -81,7 +73,7 @@ class NotificationDeduplicator(
     }
 
     companion object {
-        private val SMS_PACKAGE_KEYWORDS = listOf(
+        private val SMS_PACKAGES = setOf(
             "system.sms",
             "com.android.mms",
             "com.google.android.apps.messaging",
@@ -98,11 +90,8 @@ class NotificationDeduplicator(
 
         fun isSmsAppPackage(packageName: String): Boolean {
             val lower = packageName.trim().lowercase()
-            return SMS_PACKAGE_KEYWORDS.any { lower == it || lower.contains(".mms") || lower.contains(".messaging") }
+            return lower in SMS_PACKAGES || ".mms" in lower || ".messaging" in lower
         }
-
-        fun computeFingerprint(packageName: String, title: String, body: String): String =
-            sha256("$packageName|${normalizeText(title)}|${normalizeText(body)}")
 
         private fun normalizeText(text: String): String =
             text.trim().replace(Regex("\\s+"), " ")

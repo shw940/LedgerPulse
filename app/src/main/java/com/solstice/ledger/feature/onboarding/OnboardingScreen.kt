@@ -2,11 +2,7 @@ package com.solstice.ledger.feature.onboarding
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -41,7 +37,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.solstice.ledger.core.apps.InstalledAppSource
@@ -55,7 +50,6 @@ import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.core.model.AiEndpointConfig
 import com.solstice.ledger.core.model.AiSettings
 import com.solstice.ledger.core.store.SettingsRepository
-import com.solstice.ledger.service.NotificationPermissionHelper
 import com.solstice.ledger.service.PermissionStatus
 import kotlinx.coroutines.launch
 
@@ -65,10 +59,6 @@ private const val STEP_PERMISSION = 2
 private const val STEP_APPS = 3
 private const val STEP_COUNT = 4
 
-/**
- * 首次启动引导：① 欢迎 → ② 配置 AI 模型（可稍后设置）→ ③ 开启通知使用权（可稍后开启）→ ④ 选择监听应用（可稍后选择）。
- * 完成或跳过最后一步时，内部先写入 onboardingCompleted = true，再回调 [onFinish]。
- */
 @Composable
 fun OnboardingScreen(
     installedAppSource: InstalledAppSource,
@@ -83,7 +73,6 @@ fun OnboardingScreen(
     onFinish: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var step by rememberSaveable { mutableIntStateOf(STEP_WELCOME) }
@@ -128,17 +117,9 @@ fun OnboardingScreen(
             OnboardingActions(
                 step = step,
                 modelConfigured = settings.modelConfig.isConfigured,
-                coreReady = permissionStatus.isCoreReady,
+                coreReady = permissionStatus.notificationListenerGranted,
                 hasMonitoredApps = settings.monitoredPackages.isNotEmpty(),
                 onNext = { step += 1 },
-                onSkipModel = { step = STEP_PERMISSION },
-                onGrant = {
-                    if (permissionStatus.notificationListenerGranted) {
-                        NotificationPermissionHelper.openListenerSettings(context)
-                    } else {
-                        onOpenPermissionSheet()
-                    }
-                },
                 onFinish = finish
             )
         }
@@ -163,19 +144,14 @@ fun OnboardingScreen(
                     item(key = "apps_step_header") {
                         StepHeader(
                             title = "选择要监听的应用",
-                            body = "只有勾选的应用发来的付款通知会自动记账，勾得越少，重复合并越少。",
+                            body = "只处理所选应用的付款通知。",
                             modifier = Modifier.padding(bottom = 16.dp)
                         )
                     }
                     monitoredAppsContent(
                         state = appsState,
                         selected = settings.monitoredPackages,
-                        onTogglePackage = { pkg, enabled ->
-                            onUpdateSettings { cur ->
-                                val next = if (enabled) cur.monitoredPackages + pkg else cur.monitoredPackages - pkg
-                                cur.copy(monitoredPackages = next)
-                            }
-                        }
+                        onTogglePackage = settingsRepository::setMonitored
                     )
                 }
             } else {
@@ -190,14 +166,14 @@ fun OnboardingScreen(
                     when (target) {
                         STEP_WELCOME -> StepHeader(
                             title = "清记",
-                            body = "收到支付通知就自动记一笔，账单只存在本机，不用注册账号。",
+                            body = "账单保存在本机，无需注册。可开启自动记账。",
                             modifier = Modifier.padding(top = 48.dp)
                         )
 
                         STEP_MODEL -> {
                             StepHeader(
                                 title = "连接 AI 模型",
-                                body = "用于识别支付通知和截图。填入 DeepSeek API Key，测试通过后保存。"
+                                body = "用于识别支付通知和截图。"
                             )
                             AiModelConfigForm(
                                 settings = settings,
@@ -211,7 +187,7 @@ fun OnboardingScreen(
                         else -> {
                             StepHeader(
                                 title = "开启自动记账",
-                                body = "允许读取通知后，下一步勾选需要监听的支付或银行应用。"
+                                body = "授权后选择要监听的应用。"
                             )
                             AutoCapturePermissionGroup(
                                 permissionStatus = permissionStatus,
@@ -252,22 +228,18 @@ private fun OnboardingActions(
     coreReady: Boolean,
     hasMonitoredApps: Boolean,
     onNext: () -> Unit,
-    onSkipModel: () -> Unit,
-    onGrant: () -> Unit,
     onFinish: () -> Unit
 ) {
-    // 次要按钮：模型未配置时「稍后设置」，权限未开启时「稍后开启」，应用未选时「稍后选择」
-    val secondary: Pair<String, () -> Unit>? = when {
-        step == STEP_MODEL && !modelConfigured -> "稍后设置" to onSkipModel
-        step == STEP_PERMISSION && !coreReady -> "稍后开启" to onFinish
-        step == STEP_APPS && !hasMonitoredApps -> "稍后选择" to onFinish
+    val skipLabel = when {
+        step == STEP_MODEL && !modelConfigured -> "稍后设置"
+        step == STEP_PERMISSION && !coreReady -> "稍后开启"
+        step == STEP_APPS && !hasMonitoredApps -> "稍后选择"
         else -> null
     }
-    val primary: Triple<String, Boolean, () -> Unit> = when (step) {
-        STEP_WELCOME -> Triple("开始设置", true, onNext)
-        STEP_MODEL -> Triple("下一步", modelConfigured, onNext)
-        STEP_PERMISSION -> if (coreReady) Triple("下一步", true, onNext) else Triple("去开启", true, onGrant)
-        else -> Triple("完成", hasMonitoredApps, onFinish)
+    val nextLabel = when (step) {
+        STEP_WELCOME -> "开始设置"
+        STEP_APPS -> "完成"
+        else -> "下一步"
     }
 
     Row(
@@ -279,34 +251,18 @@ private fun OnboardingActions(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AnimatedContent(
-            targetState = secondary?.first,
-            transitionSpec = {
-                fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith
-                    fadeOut(LedgerMotion.fadeSpec()) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
-            },
-            label = "onboarding_secondary"
-        ) { label ->
-            if (label != null) {
-                TextButton(onClick = { secondary?.second?.invoke() }, modifier = Modifier.height(48.dp)) {
-                    Text(label)
-                }
+        if (skipLabel != null) {
+            TextButton(onClick = if (step == STEP_MODEL) onNext else onFinish) {
+                Text(skipLabel)
             }
         }
         Spacer(Modifier.weight(1f))
         Button(
-            onClick = primary.third,
-            enabled = primary.second,
+            onClick = if (step == STEP_APPS) onFinish else onNext,
+            enabled = skipLabel == null,
             modifier = Modifier.height(48.dp)
         ) {
-            AnimatedContent(
-                targetState = primary.first,
-                transitionSpec = {
-                    fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith
-                        fadeOut(LedgerMotion.fadeSpec()) using SizeTransform { _, _ -> LedgerMotion.sizeChange }
-                },
-                label = "onboarding_primary"
-            ) { text -> Text(text) }
+            Text(nextLabel)
         }
     }
 }

@@ -63,12 +63,6 @@ import com.solstice.ledger.core.model.ReleaseNotesFormatter
 import com.solstice.ledger.core.model.formatByteSize
 import kotlin.math.roundToInt
 
-/**
- * 正统 MD3 版本更新底部抽屉：
- * - 展示版本跃迁、测试版标记、安装包体积与清洗排版后的更新日志
- * - 原地切换待下载 / 下载进度 / 待安装 / 错误回退状态
- * - 支持后台下载、忽略此版本、重试及浏览器兜底打开
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppUpdateSheet(
@@ -89,21 +83,6 @@ fun AppUpdateSheet(
     }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val release = when (state) {
-        is AppUpdateUiState.Available -> state.release
-        is AppUpdateUiState.Downloading -> state.release
-        is AppUpdateUiState.ReadyToInstall -> state.release
-        is AppUpdateUiState.Error -> state.release
-        else -> null
-    }
-    val currentVersion = when (state) {
-        is AppUpdateUiState.Available -> state.currentVersion
-        is AppUpdateUiState.Downloading -> state.currentVersion
-        is AppUpdateUiState.ReadyToInstall -> state.currentVersion
-        is AppUpdateUiState.Error -> state.currentVersion
-        else -> ""
-    }
-
     ModalBottomSheet(
         onDismissRequest = {
             if (state is AppUpdateUiState.Downloading) {
@@ -123,15 +102,8 @@ fun AppUpdateSheet(
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            UpdateSheetHeader(
-                state = state,
-                release = release,
-                currentVersion = currentVersion
-            )
-
-            if (release != null) {
-                ReleaseNotesCard(releaseNotes = release.releaseNotes)
-            }
+            UpdateSheetHeader(state)
+            state.release?.let { ReleaseNotesCard(it.releaseNotes) }
 
             AnimatedContent(
                 targetState = state,
@@ -188,11 +160,8 @@ fun AppUpdateSheet(
 }
 
 @Composable
-private fun UpdateSheetHeader(
-    state: AppUpdateUiState,
-    release: ReleaseInfo?,
-    currentVersion: String
-) {
+private fun UpdateSheetHeader(state: AppUpdateUiState) {
+    val release = state.release
     val isError = state is AppUpdateUiState.Error
     val isReady = state is AppUpdateUiState.ReadyToInstall
     val iconContainer = when {
@@ -259,7 +228,7 @@ private fun UpdateSheetHeader(
             }
 
             if (release != null) {
-                val fromTag = AppVersionComparator.normalizeTag(currentVersion)
+                val fromTag = AppVersionComparator.normalizeTag(state.currentVersion)
                 val versionLine = buildString {
                     if (fromTag.isNotBlank()) {
                         append(fromTag)
@@ -284,6 +253,7 @@ private fun UpdateSheetHeader(
 @Composable
 private fun ReleaseNotesCard(releaseNotes: String) {
     val lines = remember(releaseNotes) { ReleaseNotesFormatter.parse(releaseNotes) }
+    if (lines.isEmpty()) return
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -298,50 +268,42 @@ private fun ReleaseNotesCard(releaseNotes: String) {
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (lines.isEmpty()) {
-                Text(
-                    text = "优化日常记账体验并修复已知问题。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                lines.forEachIndexed { index, line ->
-                    when (line) {
-                        is ChangelogLine.Heading -> {
-                            if (index > 0) Spacer(Modifier.height(4.dp))
+            lines.forEachIndexed { index, line ->
+                when (line) {
+                    is ChangelogLine.Heading -> {
+                        if (index > 0) Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = line.text,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    is ChangelogLine.Bullet -> {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
                             Text(
-                                text = line.text,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurface
+                                text = "•",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary
                             )
-                        }
-
-                        is ChangelogLine.Bullet -> {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Text(
-                                    text = "•",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = line.text,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-
-                        is ChangelogLine.Paragraph -> {
                             Text(
                                 text = line.text,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
                             )
                         }
+                    }
+
+                    is ChangelogLine.Paragraph -> {
+                        Text(
+                            text = line.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -503,7 +465,7 @@ private fun ReadyToInstallActions(
     ) {
         if (!canInstallPackages) {
             Text(
-                text = "首次应用内更新需开启「安装未知应用」权限，授权后返回将自动拉起安装。",
+                text = "请允许「安装未知应用」，返回后继续安装。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

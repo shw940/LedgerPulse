@@ -131,7 +131,8 @@ class ExpenseCapturePolicyTest {
     @Test
     fun incomeCannotEnterFromAutomationRetryReviewOrScreenshot() = runTest {
         val f = Fixture(now, settings)
-        val manual = f.pipeline.createManualExpense(TransactionType.INCOME, 1500, merchant = "工资", categoryPrimary = "工资")
+        val income = PendingExpenseDraft(TransactionType.INCOME, 1500, "CNY", "工资", "工资", occurredAt = now)
+        val manual = f.pipeline.saveDraft(income)
         for (action in listOf("CREATE", "MERGE", "DEFER", "REFUND")) {
             val result = f.send(action, "交易15元",
                 decision(action, """{"amount":"15","tx_type":"INCOME"}""", "c1"))
@@ -150,7 +151,7 @@ class ExpenseCapturePolicyTest {
         assertNull(f.manager.resolvePendingCreateNew(old))
         assertNull(f.manager.resolvePendingMerge(old, manual))
         assertTrue(runCatching {
-            f.pipeline.commitScreenshotExpense(TransactionType.INCOME, 1500, "CNY", "工资", "工资", occurredAt = now)
+            f.pipeline.saveDraft(income.copy(fromScreenshot = true))
         }.isFailure)
         assertEquals(manual, f.store.getAllExpenses().single().id)
     }

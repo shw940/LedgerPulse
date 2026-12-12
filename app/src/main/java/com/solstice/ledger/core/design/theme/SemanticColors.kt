@@ -10,12 +10,7 @@ import androidx.core.graphics.ColorUtils
 import kotlin.math.abs
 import kotlin.math.min
 
-/**
- * 全局收支语义色（与主题解耦，任何主题/动态色下含义一致）：
- * - 收入：经主色调和的翠绿（不再使用 tertiary，避免动态紫色主题下收入变玫红）
- * - 支出与结余：onSurface 中性色，负结余只靠「−」号表达
- * - 红色（error）仅用于「超出预算 / 失败」等真正需要警示的场景
- */
+/** 收入用绿色，支出和结余用正文色。红色留给超支和错误。 */
 object LedgerSemanticColors {
 
     @Composable
@@ -48,10 +43,7 @@ object LedgerSemanticColors {
     @ReadOnlyComposable
     fun warning(): Color = MaterialTheme.colorScheme.error
 
-    /**
-     * 轻量版 Material Color Harmonization：把语义色色相向主题主色最多旋转 15°，
-     * 使分类色 / 收入绿在蓝、青、绿、紫等任意主题下都不突兀，同时保持色彩辨识度。
-     */
+    /** 向主题色偏转最多 15°，保留收支颜色的含义。 */
     fun harmonize(design: Color, source: Color, maxRotationDeg: Float = 15f): Color {
         val dHsl = FloatArray(3)
         val sHsl = FloatArray(3)

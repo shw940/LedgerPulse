@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -385,15 +384,11 @@ private fun EmptyPeriod(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Icon(
-            Icons.AutoMirrored.Rounded.ShowChart, null, modifier = Modifier.size(36.dp),
-            tint = MaterialTheme.colorScheme.primary
-        )
         Text("该${summary.periodType.label}暂无$name", style = MaterialTheme.typography.titleMedium)
         when {
             category != null -> TextButton(onClick = { onBack() }) { Text("返回统计页") }
             latest != null -> FilledTonalButton(onClick = { onSelect(latest) }) { Text("查看最近一期") }
-            else -> FilledTonalButton(onClick = { onAddExpense(summary.transactionType) }) { Text("记一笔$name") }
+            else -> FilledTonalButton(onClick = { onAddExpense(summary.transactionType) }) { Text("记一笔") }
         }
     }
 }

@@ -5,12 +5,7 @@ import com.solstice.ledger.core.model.CategoryTaxonomy
 import com.solstice.ledger.core.model.Expense
 import com.solstice.ledger.core.model.MemoryType
 
-/**
- * 本地静默自学习记忆器（纯结构化偏好沉淀，绝不存原始通知/短信正文）：
- * - 用户手动改分类 -> 记住「商户 -> 一/二级分类偏好」；
- * - 用户手动合并账单/待确认合并 -> 记住「渠道别名 -> 规范商户名」；
- * - 用户填写或确认带 4 位尾号的银行卡/信用卡 -> 记住「尾号 -> 名下完整支付方式名」（辅助识别内部互转与补卡）。
- */
+/** 只记住商户分类、别名和卡号尾号对应的支付方式，不保存消息原文。 */
 class MemoryLearner(
     private val store: LedgerStore,
     private val clock: () -> Long = { System.currentTimeMillis() }

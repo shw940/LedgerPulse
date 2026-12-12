@@ -1,14 +1,8 @@
 package com.solstice.ledger.core.model
 
-/**
- * 一级 / 二级分层收支分类体系：
- * - 分类选择器共用 20 个支出大类、8 个收入大类。
- * - 允许仅选一级大类（categorySecondary = ""），也支持细分到二级；
- * - 平滑兼容旧版扁平分类、历史「其他」数据与 AI 输出别名，零数据丢失。
- */
+/** 一级分类必选，二级分类可留空。 */
 object CategoryTaxonomy {
 
-    /** 支出：20 个真实高频一级大类 -> 各自二级细类（无「其他」兜底桶） */
     val expenseTree: LinkedHashMap<String, List<String>> = linkedMapOf(
         "餐饮" to listOf("正餐", "外卖", "饮品", "零食", "水果", "买菜"),
         "购物" to listOf("日用", "超市", "家居", "礼物", "百货"),
@@ -32,7 +26,6 @@ object CategoryTaxonomy {
         "公益" to listOf("慈善捐款", "助学救助", "环保公益")
     )
 
-    /** 收入：8 个真实高频一级大类 -> 各自二级细类（无「其他」兜底桶） */
     val incomeTree: LinkedHashMap<String, List<String>> = linkedMapOf(
         "工资" to listOf("月薪", "奖金", "补贴", "加班费"),
         "兼职" to listOf("外包项目", "稿费咨询", "副业收入"),
@@ -46,9 +39,6 @@ object CategoryTaxonomy {
 
     val expenseCategories: List<String> = expenseTree.keys.toList()
     val incomeCategories: List<String> = incomeTree.keys.toList()
-
-    /** 兼容旧调用方的支出分类别名 */
-    val allPrimaries: List<String> get() = expenseCategories
 
     fun categoriesFor(type: TransactionType): List<String> = when (type) {
         TransactionType.EXPENSE -> expenseCategories
@@ -146,12 +136,7 @@ object CategoryTaxonomy {
         "其它" to ("转账" to "")
     )
 
-    /**
-     * 规范化一/二级分类：
-     * - 允许仅一级分类（secondaryRaw 为空时返回 primary to ""）；
-     * - 若 secondaryRaw 属于该一级分类下的合法二级，保留精确二级；
-     * - 若传入旧版扁平分类（如 "蔬菜" / "住房" / "宽带话费"），自动归入对应 (一级, 二级)。
-     */
+    /** 兼容旧版分类和识别别名，例如把「蔬菜」归入「餐饮 / 买菜」。 */
     fun normalize(
         primaryRaw: String?,
         secondaryRaw: String? = "",

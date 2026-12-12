@@ -116,10 +116,7 @@ internal class SavedEdit(before: DetailDraft, after: DetailDraft) {
     val fields = DetailEditor.entries.filter { it.valueIn(before) != it.valueIn(after) }
 }
 
-/**
- * 详情页的可编辑快照：任一字段改动都会以「全量当前值」调用 onSave，
- * 未改动的字段原样回传（如极速记账回退填充的商户），避免误锁定。
- */
+/** 保存时传回完整快照，未编辑的隐藏字段必须原样保留。 */
 @Immutable
 internal data class DetailDraft(
     val type: TransactionType,
@@ -156,7 +153,7 @@ private val receiptDateFormatter: DateTimeFormatter =
 private fun formatReceiptDateTime(epochMillis: Long): String =
     Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()).format(receiptDateFormatter)
 
-/** 极速记账时商户会回退填成分类名；用户没改过时不把它当作商户展示。 */
+/** 保留用户手动填写的分类同名商户。 */
 private fun displayMerchant(draft: DetailDraft, locked: Set<ExpenseField>): String {
     val raw = draft.merchant
     val isAutoFallback = ExpenseField.MERCHANT !in locked && (
@@ -333,7 +330,6 @@ fun ExpenseDetailScreen(
         )
     }
 
-    // ───────────── 单字段编辑抽屉 ─────────────
     val editingDraft = draft
     if (expense != null && editingDraft != null) {
         DetailFieldEditorSheets(
@@ -425,18 +421,16 @@ internal fun DetailContentList(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
-        // 分组 1：收据头（基础信息总览）——金额只在这里出现一次
         item(key = "receipt") {
             ReceiptHeader(
                 draft = current,
-                amountModifier = highlight(DetailEditor.AMOUNT),
+                modifier = highlight(DetailEditor.AMOUNT),
                 isRefunded = isRefunded,
                 refundedAmountMinor = refundedAmountMinor,
                 onAmountClick = { onOpenEditor(DetailEditor.AMOUNT) }
             )
         }
 
-        // 分组 2：基本信息
         item(key = "basic") {
             DetailGroup(title = "基本信息") {
                 DetailFieldRow(
@@ -504,7 +498,6 @@ internal fun DetailContentList(
             }
         }
 
-        // 条件只读分组：仅在历史账单包含多件/带价明细时展示
         if (hasLegacyItems) {
             item(key = "legacy_items") {
                 DetailGroup(title = "历史商品明细") {
@@ -579,7 +572,7 @@ internal fun DetailFieldEditorSheets(
             TextEditSheet(
                 title = "商户",
                 initialValue = shown,
-                placeholder = "如：瑞幸咖啡、楼下便利店",
+                placeholder = "例如楼下便利店",
                 singleLine = true,
                 onConfirm = { text ->
                     if (text != shown) onCommit { it.copy(merchant = text) }
@@ -591,7 +584,7 @@ internal fun DetailFieldEditorSheets(
         DetailEditor.NOTE -> TextEditSheet(
             title = "备注",
             initialValue = editingDraft.note,
-            placeholder = "消费说明、同行人或报销备注",
+            placeholder = "例如出差午餐",
             singleLine = false,
             onConfirm = { text -> onCommit { it.copy(note = text) } },
             onDismiss = onDismiss
@@ -601,12 +594,10 @@ internal fun DetailFieldEditorSheets(
     }
 }
 
-// ───────────── 收据头 ─────────────
-
 @Composable
 private fun ReceiptHeader(
     draft: DetailDraft,
-    amountModifier: Modifier,
+    modifier: Modifier,
     isRefunded: Boolean,
     refundedAmountMinor: Long,
     onAmountClick: () -> Unit
@@ -657,7 +648,7 @@ private fun ReceiptHeader(
         Box(
             modifier = Modifier
                 .clip(MaterialTheme.shapes.medium)
-                .then(amountModifier)
+                .then(modifier)
                 .clickable(onClickLabel = "编辑金额", onClick = onAmountClick)
                 .padding(horizontal = 12.dp, vertical = 4.dp)
         ) {
@@ -707,8 +698,6 @@ private fun ReceiptHeader(
         }
     }
 }
-
-// ───────────── 只读档案行 ─────────────
 
 @Composable
 private fun DetailGroup(
@@ -824,8 +813,6 @@ private fun AnimatedFieldValue(
     }
 }
 
-// ───────────── 历史商品明细（只读） ─────────────
-
 @Composable
 private fun LegacyItemsReadOnlyContent(
     items: List<ExpenseItem>,
@@ -882,8 +869,6 @@ private fun LegacyItemsReadOnlyContent(
         if (index < items.lastIndex) GroupDivider()
     }
 }
-
-// ───────────── 合并到其他账单 ─────────────
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

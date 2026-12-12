@@ -1,8 +1,6 @@
 package com.solstice.ledger.core.ledger
 
 import android.Manifest
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -15,6 +13,7 @@ import com.solstice.ledger.R
 import com.solstice.ledger.core.log.AppLogger
 import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.store.LedgerStore
+import com.solstice.ledger.service.ensureLedgerChannel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -37,7 +36,7 @@ class AndroidReminderScheduler(
     private val jobs = ConcurrentHashMap<Long, Job>()
 
     init {
-        ensureNotificationChannel()
+        context.ensureLedgerChannel(CHANNEL_ID, "自动记账汇总提醒", "合并完成后汇总提醒")
     }
 
     override fun scheduleReminder(expenseId: Long, delayMillis: Long) {
@@ -108,20 +107,6 @@ class AndroidReminderScheduler(
             .build()
         NotificationManagerCompat.from(context).notify(notifId, notification)
         AppLogger.d("Reminder", "即时提醒已发送 账单ID=$expenseId")
-    }
-
-    private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "自动记账汇总提醒",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "合并窗口（2分钟）结束后发送 1 条汇总记账结果通知"
-            }
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.createNotificationChannel(channel)
-        }
     }
 
     private fun postSummaryNotification(

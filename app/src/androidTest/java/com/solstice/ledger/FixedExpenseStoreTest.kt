@@ -5,6 +5,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.solstice.ledger.core.ai.OpenAiCompatibleClient
 import com.solstice.ledger.core.model.AiSettings
 import com.solstice.ledger.core.model.LedgerTimeFormatters
+import com.solstice.ledger.core.model.PendingExpenseDraft
+import com.solstice.ledger.core.model.TransactionType
 import com.solstice.ledger.core.store.*
 import com.solstice.ledger.feature.autocapture.NotificationDecisionEngine
 import com.solstice.ledger.feature.autocapture.TransactionPipeline
@@ -49,7 +51,9 @@ class FixedExpenseStoreTest {
             fixed.restore(skipped)
             assertTrue(next in fixed.schedule.first().pending(YearMonth.from(today)))
             assertTrue(runCatching { fixed.resolve(next, existingId = bill.id) }.isFailure)
-            val linked = pipeline.createManualExpense(amountMinor = 1090, merchant = "平台", categoryPrimary = "娱乐")
+            val linked = pipeline.saveDraft(
+                PendingExpenseDraft(TransactionType.EXPENSE, 1090, "CNY", "平台", "娱乐", occurredAt = System.currentTimeMillis())
+            )
             assertEquals(linked, fixed.resolve(next, existingId = linked))
             assertEquals(2, store.getAllExpenses().size)
             assertTrue(runCatching { fixed.resolve(DueExpense(rule, today.plusDays(1))) }.isFailure)

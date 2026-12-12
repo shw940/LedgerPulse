@@ -59,12 +59,6 @@ import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.service.NotificationPermissionHelper
 import com.solstice.ledger.service.PermissionStatus
 
-/**
- * 标准 MD3 自动记账权限清单引导抽屉：
- * 1. 先说明本地隐私边界，再由用户按需前往系统开启；
- * 2. 集中展示通知使用权（必需）、提醒通知（建议）、后台无限制（建议），切回前台自动打勾；
- * 3. Android 13+ 缺少通知使用权时提示「允许受限设置」。
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PermissionChecklistSheet(
@@ -96,7 +90,7 @@ fun PermissionChecklistSheet(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "只读取支付类通知，账单只存在本机。",
+                    text = "所选应用的付款通知会发给配置的模型识别。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -148,7 +142,7 @@ fun PermissionChecklistSheet(
             }
 
             AnimatedContent(
-                targetState = status.isCoreReady,
+                targetState = status.notificationListenerGranted,
                 modifier = Modifier.padding(top = 16.dp),
                 transitionSpec = {
                     fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)) togetherWith
@@ -171,10 +165,6 @@ fun PermissionChecklistSheet(
     }
 }
 
-/**
- * 自动记账权限清单（设置页与首次引导共用）：
- * 通知使用权未开启时打开权限抽屉（含 Android 13+ 受限设置说明），已开启时直达系统页。
- */
 @Composable
 internal fun AutoCapturePermissionGroup(
     permissionStatus: PermissionStatus,
@@ -197,12 +187,8 @@ internal fun AutoCapturePermissionGroup(
     )
 }
 
-/**
- * 权限清单分组（抽屉、设置「自动记账」页、首次引导共用同一份实现）。
- * @param onListenerAction 通知使用权行的点击行为；默认直达系统通知使用权设置。
- */
 @Composable
-fun PermissionChecklistGroup(
+private fun PermissionChecklistGroup(
     status: PermissionStatus,
     onRefreshPermissions: () -> Unit,
     modifier: Modifier = Modifier,
@@ -228,7 +214,7 @@ fun PermissionChecklistGroup(
             PermissionChecklistRow(
                 icon = Icons.Rounded.NotificationsOff,
                 title = "通知使用权",
-                supporting = "必需 · 读取支付通知自动记账",
+                supporting = "自动记账必需",
                 granted = status.notificationListenerGranted,
                 required = true,
                 onAction = onListenerAction ?: { NotificationPermissionHelper.openListenerSettings(context) }
@@ -239,7 +225,7 @@ fun PermissionChecklistGroup(
                 PermissionChecklistRow(
                     icon = Icons.Rounded.NotificationsNone,
                     title = "提醒通知",
-                    supporting = "建议 · 识别失败时提醒你",
+                    supporting = "可选 · 失败提醒",
                     granted = status.postNotificationsGranted,
                     required = false,
                     onAction = {
@@ -259,7 +245,7 @@ fun PermissionChecklistGroup(
             PermissionChecklistRow(
                 icon = Icons.Rounded.BatteryChargingFull,
                 title = "后台无限制",
-                supporting = "建议 · 减少后台被系统清理",
+                supporting = "可选 · 减少漏记",
                 granted = status.batteryOptimizationIgnored,
                 required = false,
                 onAction = { NotificationPermissionHelper.openBatteryOptimizationSettings(context) }
@@ -277,16 +263,11 @@ private fun PermissionGroupDivider() {
     )
 }
 
-/**
- * 单条权限行：
- * - 已开启：图标 Crossfade 为勾选，标题与说明收轻，右侧仅低调「已开启」；
- * - 未开启：必需项用主按钮、建议项用色调按钮「去开启」，整行可点。
- */
 @Composable
-fun PermissionChecklistRow(
+private fun PermissionChecklistRow(
     icon: ImageVector,
     title: String,
-    supporting: String?,
+    supporting: String,
     granted: Boolean,
     required: Boolean,
     onAction: () -> Unit,
@@ -318,7 +299,7 @@ fun PermissionChecklistRow(
             }
         },
         headlineContent = { Text(title, color = headlineColor) },
-        supportingContent = if (!granted && supporting != null) {
+        supportingContent = if (!granted) {
             {
                 Text(
                     text = supporting,
@@ -336,13 +317,8 @@ fun PermissionChecklistRow(
     )
 }
 
-/**
- * 统一的权限行右侧状态控件（状态切换时淡入淡出）：
- * - 已开启：低调的「已开启」文字；
- * - 未开启：「去开启」按钮（emphasized = 主按钮，否则色调按钮）。
- */
 @Composable
-fun PermissionStateTrailing(
+private fun PermissionStateTrailing(
     granted: Boolean,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,

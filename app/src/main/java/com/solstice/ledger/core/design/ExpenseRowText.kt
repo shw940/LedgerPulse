@@ -15,10 +15,7 @@ internal enum class ExpenseRowTimeFormat {
 
 private val chineseDateTime = DateTimeFormatter.ofPattern("M月d日 HH:mm", Locale.CHINA)
 
-/**
- * 账单行标题：优先商户；商户为空或只是一级分类名（手动记账时系统回填）时，
- * 改用更具体的二级分类，二级也为空才显示一级分类。保证同一行不重复写两次分类。
- */
+/** 商户为空或与一级分类同名时，优先展示二级分类。 */
 internal fun expenseRowTitle(expense: Expense): String {
     val merchant = expense.merchant.trim()
     val primary = expense.categoryPrimary.trim()

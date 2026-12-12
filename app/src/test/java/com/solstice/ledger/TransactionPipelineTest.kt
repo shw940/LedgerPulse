@@ -16,6 +16,7 @@ import com.solstice.ledger.core.model.ExpenseItemCodec
 import com.solstice.ledger.core.model.FailedNotificationItem
 import com.solstice.ledger.core.model.LedgerTimeFormatters
 import com.solstice.ledger.core.model.MemoryType
+import com.solstice.ledger.core.model.PendingExpenseDraft
 import com.solstice.ledger.core.model.PipelineOutcome
 import com.solstice.ledger.core.model.RawNotificationInput
 import com.solstice.ledger.core.model.TransactionEvidence
@@ -494,6 +495,62 @@ class TransactionPipelineTest {
     }
 
     @Test
+    fun `confirmed entries keep their merchant fallback and source without scheduling a match`() = runTest {
+        val now = 1_700_000_000_000L
+        val store = InMemoryLedgerStore()
+        val reminders = RecordingReminderScheduler()
+        val pipeline = pipeline(store, { now }, reminders) { error("确认入账不需要识别") }
+        val draft = PendingExpenseDraft(
+            TransactionType.EXPENSE, 2600, "usd", merchant = " ", categoryPrimary = "餐饮",
+            categorySecondary = "正餐", note = " 午餐 ", occurredAt = now - 1000
+        )
+        val manual = pipeline.saveDraft(draft)
+        val screenshot = pipeline.saveDraft(draft.copy(fromScreenshot = true))
+
+        assertEquals(2, store.getAllExpenses().size)
+        for (id in listOf(manual, screenshot)) {
+            val bill = checkNotNull(store.getExpenseById(id))
+            val evidence = store.getEvidencesForExpense(id).single()
+            val merchant = if (id == manual) "午餐" else "餐饮"
+            assertEquals(merchant, bill.merchant)
+            assertEquals(merchant, evidence.merchant)
+            assertEquals("午餐", bill.note)
+            assertEquals("USD", bill.currency)
+            assertEquals("USD", evidence.currency)
+            assertEquals(2600L, bill.amountMinor)
+            assertEquals(2600L, evidence.amountMinor)
+            assertEquals(draft.occurredAt, bill.occurredAt)
+            assertEquals(draft.occurredAt, evidence.occurredAt)
+            assertEquals(if (id == manual) EvidenceSourceType.MANUAL else EvidenceSourceType.SCREENSHOT, evidence.sourceType)
+            assertEquals(if (id == manual) "手动" else "VLM", evidence.recognizerTag)
+            assertEquals(EvidenceMatchStatus.CREATED_NEW, evidence.matchStatus)
+            assertTrue(bill.editedByUser && bill.reminderHandled && bill.matchWindowExpiresAt < now)
+        }
+        assertTrue(reminders.scheduled.isEmpty())
+    }
+
+    @Test
+    fun `a failed evidence write leaves neither the bill nor its evidence`() = runTest {
+        val backing = InMemoryLedgerStore()
+        val failure = IllegalStateException("凭证写入失败")
+        var evidenceId = 0L
+        val store = object : LedgerStore by backing {
+            override suspend fun insertEvidence(evidence: TransactionEvidence): Long {
+                evidenceId = backing.insertEvidence(evidence)
+                throw failure
+            }
+        }
+        val pipeline = pipeline(store, { 1000L }) { error("无需识别") }
+        for (screenshot in listOf(false, true)) {
+            val draft = PendingExpenseDraft(TransactionType.EXPENSE, 1000, "CNY",
+                categoryPrimary = "餐饮", occurredAt = 500L, fromScreenshot = screenshot)
+            assertSame(failure, runCatching { pipeline.saveDraft(draft) }.exceptionOrNull())
+            assertTrue(backing.getAllExpenses().isEmpty())
+            assertNull(backing.getEvidenceById(evidenceId))
+        }
+    }
+
+    @Test
     fun `active screenshot skips MATCH and creates standalone expense directly`() = runTest {
         val store = InMemoryLedgerStore()
         val now = 1_700_000_000_000L
@@ -505,20 +562,18 @@ class TransactionPipelineTest {
         assertEquals(1, store.getAllExpenses().size)
 
         // 主动截图同样是瑞幸 18.90 -> 按约定直接新建独立账单，不触发 MATCH
-        val screenshotExpenseId = pipeline.commitScreenshotExpense(
-            amountMinor = 1890L,
-            currency = "CNY",
-            merchant = "瑞幸咖啡",
-            categoryPrimary = "餐饮",
-            categorySecondary = "饮品",
-            itemSummary = " 生椰拿铁 ",
-            fundingAccount = "招行卡 *1234",
-            note = "出差早餐",
-            occurredAt = now + 5_000L
+        val screenshotExpenseId = pipeline.saveDraft(
+            PendingExpenseDraft(
+                TransactionType.EXPENSE, 1890L, "CNY", merchant = "瑞幸咖啡",
+                categoryPrimary = "餐饮", categorySecondary = "饮品", itemSummary = " 生椰拿铁 ",
+                fundingAccount = "招行卡 *1234", note = "出差早餐", occurredAt = now + 5_000L,
+                fromScreenshot = true, recognizerTag = "识图模型"
+            )
         )
         assertEquals(2, store.getAllExpenses().size)
         val screenshotEv = store.getEvidencesForExpense(screenshotExpenseId).single()
         assertEquals(EvidenceSourceType.SCREENSHOT, screenshotEv.sourceType)
+        assertEquals("识图模型", screenshotEv.recognizerTag)
         assertEquals("生椰拿铁", screenshotEv.itemSummary)
         val expense = store.getExpenseById(screenshotExpenseId)!!
         assertEquals(screenshotEv.itemSummary, expense.itemSummary)
@@ -532,13 +587,10 @@ class TransactionPipelineTest {
         val store = InMemoryLedgerStore()
         val pipeline = pipeline(store, { 1_700_000_000_000L }) { error("无需识别") }
         for (primary in listOf("", "工资", "未分类")) {
-            assertTrue(runCatching {
-                pipeline.createManualExpense(amountMinor = 500, merchant = "", categoryPrimary = primary)
-            }.exceptionOrNull() is IllegalArgumentException)
-            assertTrue(runCatching {
-                pipeline.commitScreenshotExpense(amountMinor = 500, currency = "CNY", merchant = "",
-                    categoryPrimary = primary, occurredAt = 1_700_000_000_000L)
-            }.exceptionOrNull() is IllegalArgumentException)
+            val draft = PendingExpenseDraft(TransactionType.EXPENSE, 500, "CNY", categoryPrimary = primary, occurredAt = 1000L)
+            for (entry in listOf(draft, draft.copy(fromScreenshot = true))) {
+                assertTrue(runCatching { pipeline.saveDraft(entry) }.exceptionOrNull() is IllegalArgumentException)
+            }
         }
         assertTrue(store.getAllExpenses().isEmpty())
     }
@@ -566,9 +618,11 @@ class TransactionPipelineTest {
     fun `manual entry stores the summary on both the bill and its evidence`() = runTest {
         val store = InMemoryLedgerStore()
         val pipeline = pipeline(store, { 1_700_000_000_000L }) { error("手动记账无需识别") }
-        val id = pipeline.createManualExpense(
-            amountMinor = 2400, merchant = "出租车", categoryPrimary = "交通",
-            itemSummary = " 打车 ", note = "去车站"
+        val id = pipeline.saveDraft(
+            PendingExpenseDraft(
+                TransactionType.EXPENSE, 2400, "CNY", merchant = "出租车", categoryPrimary = "交通",
+                itemSummary = " 打车 ", note = "去车站", occurredAt = 1_700_000_000_000L
+            )
         )
         val expense = store.getExpenseById(id)!!
         assertEquals("打车", expense.itemSummary)

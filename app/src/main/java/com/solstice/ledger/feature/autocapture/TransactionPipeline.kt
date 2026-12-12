@@ -15,6 +15,7 @@ import com.solstice.ledger.core.model.FailedNotificationItem
 import com.solstice.ledger.core.ai.RecognitionException
 import com.solstice.ledger.core.ai.TxExtract
 import com.solstice.ledger.core.model.MoneyFormatters
+import com.solstice.ledger.core.model.PendingExpenseDraft
 import com.solstice.ledger.core.model.PipelineOutcome
 import com.solstice.ledger.core.model.RawNotificationInput
 import com.solstice.ledger.core.model.TransactionEvidence
@@ -40,13 +41,13 @@ class TransactionPipeline(
         val now = clock()
         val settings = settingsProvider()
 
-        // 1. 纯内存预过滤（全应用关键词模式），避免无关通知写入去重表
+        // 无关通知不写入去重表。
         val filter = NotificationPreFilter.evaluate(input, settings)
         if (!filter.allowed) {
             return PipelineOutcome.FilteredOut(filter.reason)
         }
 
-        // 2. 通知去重（串行加锁，防止系统毫秒级连续回调导致并发穿透）
+        // 系统可能并发重发通知，查询和记录指纹必须串行。
         val dedup = dedupMutex.withLock {
             deduplicator.checkAndRecord(input, nowMillis = now)
         }
@@ -62,11 +63,7 @@ class TransactionPipeline(
         )
     }
 
-    /**
-     * 用户在「待处理 -> 上传失败」点击重新上传某条失败通知：
-     * - 成功入账 / 关联 / 待确认 / 确认为非支出后，立即物理删除暂存的原文记录，恢复纯结构化零原文！
-     * - 若仍然失败，则更新错误信息与重试次数，保留在队列中等待下次重试。
-     */
+    /** 重试成功后删除暂存原文，失败时更新同一条记录。 */
     suspend fun retryFailedNotification(failedItemId: Long): PipelineOutcome {
         AppLogger.i("Pipeline", "手动重试 失败记录ID=$failedItemId")
         if (!synchronized(inFlightFailedIds) { inFlightFailedIds.add(failedItemId) }) {
@@ -83,143 +80,64 @@ class TransactionPipeline(
         }
     }
 
-    /**
-     * 主动截图确认保存：按已确认规则【不走 MATCH】，直接创建为独立新账单 + 1 条 SCREENSHOT 凭证。
-     */
-    suspend fun commitScreenshotExpense(
-        transactionType: TransactionType = TransactionType.EXPENSE,
-        amountMinor: Long,
-        currency: String,
-        merchant: String,
-        categoryPrimary: String,
-        categorySecondary: String = "",
-        itemSummary: String = "",
-        fundingAccount: String = "",
-        note: String = "",
-        occurredAt: Long,
-        recognizerTag: String = "VLM"
-    ): Long = store.runInTransaction {
-        require(transactionType == TransactionType.EXPENSE) { "收入请手动录入" }
-        require(CategoryTaxonomy.isValidSelection(transactionType, categoryPrimary, categorySecondary)) { "请选择分类" }
+    /** 用户确认的草稿直接入账，不参与通知匹配，也不触发合并提醒。 */
+    suspend fun saveDraft(draft: PendingExpenseDraft): Long = store.runInTransaction {
+        val type = draft.transactionType
+        val screenshot = draft.fromScreenshot
+        require(!screenshot || type == TransactionType.EXPENSE) { "收入请手动录入" }
+        require(CategoryTaxonomy.isValidSelection(type, draft.categoryPrimary, draft.categorySecondary)) { "请选择分类" }
+
+        val (primary, secondary) = CategoryTaxonomy.normalize(draft.categoryPrimary, draft.categorySecondary, type)
+        val note = draft.note.trim()
+        val merchant = draft.merchant.trim().ifBlank {
+            if (screenshot) primary else note.ifBlank { primary }
+        }
         val now = clock()
-        val (normPrimary, normSecondary) = CategoryTaxonomy.normalize(categoryPrimary, categorySecondary)
-        val cleanMerchant = merchant.trim().ifBlank { normPrimary }
-        val summary = itemSummary.trim()
-
-        val expenseId = store.insertExpense(
-            Expense(
-                transactionType = transactionType,
-                amountMinor = amountMinor,
-                currency = currency.uppercase(),
-                merchant = cleanMerchant,
-                categoryPrimary = normPrimary,
-                categorySecondary = normSecondary,
-                itemSummary = summary,
-                fundingAccount = fundingAccount.trim(),
-                note = note.trim(),
-                occurredAt = occurredAt,
-                createdAt = now,
-                updatedAt = now,
-                // 主动截图不参与自动 MATCH，窗口直接设为已过期，也不再弹 2 分钟自动提醒
-                matchWindowExpiresAt = now - 1L,
-                reminderHandled = true,
-                editedByUser = true
-            )
+        val bill = Expense(
+            transactionType = type,
+            amountMinor = draft.amountMinor,
+            currency = draft.currency.uppercase(),
+            merchant = merchant,
+            categoryPrimary = primary,
+            categorySecondary = secondary,
+            itemSummary = draft.itemSummary.trim(),
+            fundingAccount = draft.fundingAccount.trim(),
+            note = note,
+            occurredAt = draft.occurredAt,
+            createdAt = now,
+            updatedAt = now,
+            matchWindowExpiresAt = now - 1L,
+            reminderHandled = true,
+            editedByUser = true
         )
-
+        val expenseId = store.insertExpense(bill)
+        val source = if (screenshot) EvidenceSourceType.SCREENSHOT else EvidenceSourceType.MANUAL
+        val origin = if (screenshot) "screenshot" else "manual"
         store.insertEvidence(
             TransactionEvidence(
                 expenseId = expenseId,
-                transactionType = transactionType,
-                sourceType = EvidenceSourceType.SCREENSHOT,
-                sourceAppPackage = "user.screenshot",
-                sourceAppName = "主动截图",
-                eventFingerprint = NotificationDeduplicator.sha256("screenshot|$expenseId|$now|$amountMinor"),
-                amountMinor = amountMinor,
-                currency = currency.uppercase(),
-                merchant = cleanMerchant,
-                categoryPrimary = normPrimary,
-                categorySecondary = normSecondary,
-                itemSummary = summary,
-                fundingAccount = fundingAccount.trim(),
-                occurredAt = occurredAt,
+                transactionType = type,
+                sourceType = source,
+                sourceAppPackage = "user.$origin",
+                sourceAppName = source.label,
+                eventFingerprint = NotificationDeduplicator.sha256("$origin|$expenseId|$now|${bill.amountMinor}"),
+                amountMinor = bill.amountMinor,
+                currency = bill.currency,
+                merchant = bill.merchant,
+                categoryPrimary = bill.categoryPrimary,
+                categorySecondary = bill.categorySecondary,
+                itemSummary = bill.itemSummary,
+                fundingAccount = bill.fundingAccount,
+                occurredAt = bill.occurredAt,
                 receivedAt = now,
                 matchStatus = EvidenceMatchStatus.CREATED_NEW,
-                aiReason = "主动截图识别直接新建账单",
-                recognizerTag = recognizerTag
+                aiReason = if (screenshot) "主动截图识别直接新建账单" else "手动记账创建",
+                recognizerTag = if (screenshot) draft.recognizerTag.ifBlank { "VLM" } else "手动"
             )
         )
         expenseId
-    }.also { AppLogger.i("Pipeline", "主动识图已入账 账单ID=$it") }
-
-    /**
-     * 手动输入记账：直接创建新账单 + 1 条 MANUAL 凭证。
-     */
-    suspend fun createManualExpense(
-        transactionType: TransactionType = TransactionType.EXPENSE,
-        amountMinor: Long,
-        currency: String = "CNY",
-        merchant: String,
-        categoryPrimary: String,
-        categorySecondary: String = "",
-        itemSummary: String = "",
-        fundingAccount: String = "",
-        note: String = "",
-        occurredAt: Long = clock()
-    ): Long = store.runInTransaction {
-        require(CategoryTaxonomy.isValidSelection(transactionType, categoryPrimary, categorySecondary)) { "请选择分类" }
-        val now = clock()
-        val (normPrimary, normSecondary) = CategoryTaxonomy.normalize(
-            categoryPrimary,
-            categorySecondary,
-            type = transactionType
-        )
-        val cleanMerchant = merchant.trim().ifBlank { note.trim().ifBlank { normPrimary } }
-        val summary = itemSummary.trim()
-
-        val expenseId = store.insertExpense(
-            Expense(
-                transactionType = transactionType,
-                amountMinor = amountMinor,
-                currency = currency.uppercase(),
-                merchant = cleanMerchant,
-                categoryPrimary = normPrimary,
-                categorySecondary = normSecondary,
-                itemSummary = summary,
-                fundingAccount = fundingAccount.trim(),
-                note = note.trim(),
-                occurredAt = occurredAt,
-                createdAt = now,
-                updatedAt = now,
-                matchWindowExpiresAt = now - 1L,
-                reminderHandled = true,
-                editedByUser = true
-            )
-        )
-
-        store.insertEvidence(
-            TransactionEvidence(
-                expenseId = expenseId,
-                transactionType = transactionType,
-                sourceType = EvidenceSourceType.MANUAL,
-                sourceAppPackage = "user.manual",
-                sourceAppName = "手动输入",
-                eventFingerprint = NotificationDeduplicator.sha256("manual|$expenseId|$now|$amountMinor"),
-                amountMinor = amountMinor,
-                currency = currency.uppercase(),
-                merchant = cleanMerchant,
-                categoryPrimary = normPrimary,
-                categorySecondary = normSecondary,
-                itemSummary = summary,
-                fundingAccount = fundingAccount.trim(),
-                occurredAt = occurredAt,
-                receivedAt = now,
-                matchStatus = EvidenceMatchStatus.CREATED_NEW,
-                aiReason = "手动记账创建",
-                recognizerTag = "手动"
-            )
-        )
-        expenseId
+    }.also { id ->
+        if (draft.fromScreenshot) AppLogger.i("Pipeline", "主动识图已入账 账单ID=$id")
     }
 
     private data class Committed(val outcome: PipelineOutcome, val afterCommit: (() -> Unit)? = null)
@@ -350,7 +268,8 @@ class TransactionPipeline(
         }
         return when (action) {
             is NotificationAction.Create -> {
-                val possible = nearby(evidence.withFields(action.extracted))
+                val extracted = evidence.withFields(action.extracted)
+                val possible = nearby(extracted)
                 val sources = store.getEvidencesForExpenses(possible.map { it.id })
                 val candidates = possible.filter { bill ->
                     sources[bill.id].orEmpty().none { it.sourceAppPackage == input.packageName }
@@ -358,9 +277,9 @@ class TransactionPipeline(
                 if (candidates.size == 1 && possible.size == 1) {
                     merge(candidates.single().id, action.extracted, evidence)
                 } else if (candidates.isNotEmpty()) {
-                    guardedPending(evidence.withFields(action.extracted), candidates.map { it.id }, "疑似重复消费，请核对")
+                    guardedPending(extracted, candidates.map { it.id }, "疑似重复消费，请核对")
                 } else {
-                    Committed(createNewExpenseWithEvidence(evidence.withFields(action.extracted), action.reason, now, settings,
+                    Committed(createNewExpenseWithEvidence(extracted, action.reason, now, settings,
                         action.extracted.note, rawEvidence = evidence))
                 }
             }
@@ -487,8 +406,8 @@ class TransactionPipeline(
         reason: String,
         now: Long,
         settings: AiSettings,
-        initialNote: String = "",
-        rawEvidence: TransactionEvidence = evidence
+        initialNote: String,
+        rawEvidence: TransactionEvidence
     ): PipelineOutcome.CreatedNew {
         require(evidence.transactionType == TransactionType.EXPENSE)
         val category = CategoryTaxonomy.normalize(evidence.categoryPrimary, evidence.categorySecondary, evidence.transactionType)
@@ -521,7 +440,7 @@ class TransactionPipeline(
             )
         )
 
-        // 单条新建账单静默入账，不在此时调度提醒；仅当后续真的发生 MATCH 合并时才在 2 分钟窗口到期时通知用户
+        // 只有后续发生合并才需要提醒。
         return PipelineOutcome.CreatedNew(expenseId, evidenceId)
     }
 

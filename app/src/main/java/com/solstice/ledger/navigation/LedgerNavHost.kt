@@ -279,39 +279,12 @@ internal fun LedgerAppRoot(
     val isTopLevelRoute = currentRoute in Routes.TOP_LEVEL
     val settingsBadge = badgeRelease != null || updateState is AppUpdateUiState.Downloading ||
         updateState is AppUpdateUiState.ReadyToInstall ||
-        (settings.listenerEnabled && (!permissionStatus.isCoreReady || settings.monitoredPackages.isEmpty()))
+        (settings.listenerEnabled && (!permissionStatus.notificationListenerGranted || settings.monitoredPackages.isEmpty()))
     val openSettings: () -> Unit = {
         navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
     }
     suspend fun saveDraft(finalDraft: PendingExpenseDraft) {
-        val newId = if (finalDraft.fromScreenshot) {
-            app.pipeline.commitScreenshotExpense(
-                transactionType = finalDraft.transactionType,
-                amountMinor = finalDraft.amountMinor,
-                currency = finalDraft.currency,
-                merchant = finalDraft.merchant,
-                categoryPrimary = finalDraft.categoryPrimary,
-                categorySecondary = finalDraft.categorySecondary,
-                itemSummary = finalDraft.itemSummary,
-                fundingAccount = finalDraft.fundingAccount,
-                note = finalDraft.note,
-                occurredAt = finalDraft.occurredAt,
-                recognizerTag = finalDraft.recognizerTag.ifBlank { "VLM" }
-            )
-        } else {
-            app.pipeline.createManualExpense(
-                transactionType = finalDraft.transactionType,
-                amountMinor = finalDraft.amountMinor,
-                currency = finalDraft.currency,
-                merchant = finalDraft.merchant,
-                categoryPrimary = finalDraft.categoryPrimary,
-                categorySecondary = finalDraft.categorySecondary,
-                itemSummary = finalDraft.itemSummary,
-                fundingAccount = finalDraft.fundingAccount,
-                note = finalDraft.note,
-                occurredAt = finalDraft.occurredAt
-            )
-        }
+        val newId = app.pipeline.saveDraft(finalDraft)
         shellViewModel.emitRecorded(
             RecordedExpenseEvent(
                 expenseId = newId,
@@ -403,9 +376,9 @@ internal fun LedgerAppRoot(
                             installedAppSource = app.installedAppSource,
                             settingsRepository = app.settingsRepository,
                             permissionStatus = permissionStatus,
-                            onUpdateSettings = { transform -> app.settingsRepository.update(transform) },
-                            onFetchModels = { config -> app.aiTransport.fetchModels(config) },
-                            onTestMultimodalConnection = { config -> app.aiTransport.testMultimodalConnection(config) },
+                            onUpdateSettings = app.settingsRepository::update,
+                            onFetchModels = app.aiTransport::fetchModels,
+                            onTestMultimodalConnection = app.aiTransport::testMultimodalConnection,
                             onOpenPermissionSheet = { showPermissionSheet = true },
                             onRefreshPermissions = onRefreshPermissions,
                             onFinish = {
@@ -538,7 +511,7 @@ internal fun LedgerAppRoot(
                             onOpenMonitoredApps = {
                                 navController.navigate(Routes.SETTINGS_MONITORED_APPS) { launchSingleTop = true }
                             },
-                            onUpdateSettings = { transform -> app.settingsRepository.update(transform) },
+                            onUpdateSettings = app.settingsRepository::update,
                             onNotice = showNotice,
                             onBack = { popBackFrom(Routes.SETTINGS_AUTO_CAPTURE) }
                         )
@@ -549,12 +522,6 @@ internal fun LedgerAppRoot(
                             installedAppSource = app.installedAppSource,
                             settingsRepository = app.settingsRepository,
                             selectedPackages = settings.monitoredPackages,
-                            onTogglePackage = { pkg, enabled ->
-                                app.settingsRepository.update { cur ->
-                                    val next = if (enabled) cur.monitoredPackages + pkg else cur.monitoredPackages - pkg
-                                    cur.copy(monitoredPackages = next)
-                                }
-                            },
                             onBack = { popBackFrom(Routes.SETTINGS_MONITORED_APPS) }
                         )
                     }
@@ -562,9 +529,9 @@ internal fun LedgerAppRoot(
                     composable(Routes.SETTINGS_AI_MODEL) {
                         AiModelSettingsScreen(
                             settings = settings,
-                            onUpdateSettings = { transform -> app.settingsRepository.update(transform) },
-                            onFetchModels = { config -> app.aiTransport.fetchModels(config) },
-                            onTestMultimodalConnection = { config -> app.aiTransport.testMultimodalConnection(config) },
+                            onUpdateSettings = app.settingsRepository::update,
+                            onFetchModels = app.aiTransport::fetchModels,
+                            onTestMultimodalConnection = app.aiTransport::testMultimodalConnection,
                             onNotice = showNotice,
                             onBack = { popBackFrom(Routes.SETTINGS_AI_MODEL) }
                         )
@@ -680,11 +647,11 @@ internal fun LedgerAppRoot(
                             onSave = ::saveDraft,
                             onSavePlan = { plan ->
                                 app.fixedExpenses.save(plan)
-                                returnToPlans(if (plan.id == 0L) "已添加固定支出，到期后请确认入账" else "已更新固定支出")
+                                returnToPlans(if (plan.id == 0L) "已添加固定支出" else "已更新固定支出")
                             },
                             onRemovePlan = { plan ->
                                 app.fixedExpenses.remove(plan)
-                                returnToPlans("已删除计划，已入账的账单不变")
+                                returnToPlans("已删除计划")
                             }
                         )
                     }

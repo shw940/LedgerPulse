@@ -10,22 +10,14 @@ import com.solstice.ledger.core.model.TransactionType
 import com.solstice.ledger.core.store.LedgerStore
 import com.solstice.ledger.core.store.MemoryLearner
 
-/**
- * 账单管理模块：
- * - 修改账单（自动记录 userLockedFields 锁定人工编辑，并静默取消未发出的 2 分钟提醒）
- * - 删除账单（级联删除凭证并取消提醒）
- * - 待确认凭证处理（合并到候选账单 / 新建独立账单 / 忽略）
- * - 手动合并两笔账单（按字段特异性补全，迁移所有凭证并移除来源账单）
- */
 class ExpenseManager(
     private val store: LedgerStore,
     private val reminderScheduler: ExpenseReminderScheduler = NoOpReminderScheduler,
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     private val memoryLearner = MemoryLearner(store = store, clock = clock)
-    /**
-     * 手动修改账单：自动计算变更字段并加入 userLockedFields，防止后续自动补全覆盖。
-     */
+
+    /** 手动编辑只锁定实际改动的字段。 */
     suspend fun updateExpense(
         expenseId: Long,
         transactionType: TransactionType? = null,
@@ -172,9 +164,6 @@ class ExpenseManager(
         return merged
     }
 
-    /**
-     * 待确认箱操作 2：用户确认该 UNCERTAIN 凭证是一笔独立新账单。
-     */
     suspend fun resolvePendingCreateNew(evidenceId: Long): Long? = store.runInTransaction {
         val evidence = getPendingEvidence(evidenceId) ?: return@runInTransaction null
         if (evidence.transactionType != TransactionType.EXPENSE) return@runInTransaction null
@@ -217,9 +206,6 @@ class ExpenseManager(
         expenseId
     }
 
-    /**
-     * 待确认箱操作 3：忽略/丢弃该凭证。
-     */
     suspend fun resolvePendingIgnore(evidenceId: Long) = store.runInTransaction {
         val evidence = getPendingEvidence(evidenceId) ?: return@runInTransaction
         store.updateEvidence(

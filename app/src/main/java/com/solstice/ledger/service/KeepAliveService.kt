@@ -1,6 +1,5 @@
 package com.solstice.ledger.service
 
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -24,7 +23,7 @@ class KeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureChannel()
+        ensureLedgerChannel(CHANNEL_ID, "自动记账保活服务", "保持通知监听在后台运行", NotificationManager.IMPORTANCE_LOW)
         val openIntent = Intent(this, MainActivity::class.java).apply {
             this.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -56,20 +55,6 @@ class KeepAliveService : Service() {
     override fun onDestroy() {
         AppLogger.i("KeepAlive", "前台保活服务已销毁")
         super.onDestroy()
-    }
-
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "自动记账保活服务",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "保持通知监听服务在后台稳定运行"
-            }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.createNotificationChannel(channel)
-        }
     }
 
     companion object {

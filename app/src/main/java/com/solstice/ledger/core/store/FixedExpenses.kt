@@ -4,6 +4,7 @@ import androidx.room.*
 import com.solstice.ledger.core.model.CategoryTaxonomy
 import com.solstice.ledger.core.model.Expense
 import com.solstice.ledger.core.model.LedgerTimeFormatters
+import com.solstice.ledger.core.model.PendingExpenseDraft
 import com.solstice.ledger.core.model.TransactionType
 import com.solstice.ledger.feature.autocapture.TransactionPipeline
 import kotlinx.coroutines.flow.Flow
@@ -148,11 +149,18 @@ class FixedExpenses(private val db: LedgerDatabase, private val pipeline: Transa
                 check(due.matches(row.expense.toDomain(row.evidenceCount)))
                 existingId
             }
-            else -> pipeline.createManualExpense(
-                amountMinor = plan.amount, currency = plan.currency, merchant = plan.name,
-                categoryPrimary = plan.category, categorySecondary = plan.secondary,
-                note = plan.note,
-                occurredAt = date.atTime(plan.time() ?: now.toLocalTime()).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            else -> pipeline.saveDraft(
+                PendingExpenseDraft(
+                    transactionType = TransactionType.EXPENSE,
+                    amountMinor = plan.amount,
+                    currency = plan.currency,
+                    merchant = plan.name,
+                    categoryPrimary = plan.category,
+                    categorySecondary = plan.secondary,
+                    note = plan.note,
+                    occurredAt = date.atTime(plan.time() ?: now.toLocalTime())
+                        .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                )
             )
         }
         dao.record(FixedDecision(plan.id, day, id))

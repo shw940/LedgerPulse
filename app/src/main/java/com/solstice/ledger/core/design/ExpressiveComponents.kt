@@ -125,10 +125,6 @@ fun categoryIcon(
     }
 }
 
-/**
- * 为每个一级分类提供低饱和 MD3 柔和容器色与图标前景色（自动适配浅色/深色主题），
- * 用于账单列表图标与分类选择器，保持全应用视觉统一。
- */
 @Composable
 fun categoryAccentColors(
     primary: String,
@@ -218,9 +214,6 @@ fun CategoryIconBadge(
     }
 }
 
-/**
- * 仅当关联多条凭证（≥ 2）时显示，避免单条凭证制造视觉噪音。
- */
 @Composable
 fun MultiEvidenceBadge(count: Int, modifier: Modifier = Modifier) {
     if (count <= 1) return
@@ -238,9 +231,6 @@ fun MultiEvidenceBadge(count: Int, modifier: Modifier = Modifier) {
     }
 }
 
-/**
- * 统一 MD3 圆角币种下拉菜单：等宽符号 + 中文名 + ISO 简码 + 选中态高亮与勾选。
- */
 @Composable
 fun CurrencyDropdownMenu(
     expanded: Boolean,

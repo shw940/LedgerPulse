@@ -1,8 +1,6 @@
 package com.solstice.ledger.feature.update
 
 import android.Manifest
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -18,6 +16,7 @@ import com.solstice.ledger.core.model.AppUpdateUiState
 import com.solstice.ledger.core.model.AppVersionComparator
 import com.solstice.ledger.core.model.ReleaseInfo
 import com.solstice.ledger.core.store.SettingsRepository
+import com.solstice.ledger.service.ensureLedgerChannel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,13 +42,17 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * 应用版本更新管理器（挂载于 LedgerApp，应用级生命周期）：
- * - 直连 GitHub Official Releases API（支持正式版 / Pre-release 双通道）
- * - 冷启动 24 小时冷却静默检查，发现未忽略的新版本自动弹出 MD3 更新抽屉
- * - 支持原地进度下载与「后台下载」；同版本完整 APK 本地缓存复用、旧包自动清理
- * - 下载完成后根据前后台状态分别执行：直接拉起安装 / 应用内提示安装 / 系统通知点击安装
- */
+internal fun readVersionName(context: Context): String = runCatching {
+    val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
+    } else {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName, 0)
+    }
+    info.versionName
+}.getOrNull().orEmpty()
+
+/** 下载任务由应用持有，关闭更新弹窗后仍可继续。 */
 class AppUpdateManager(
     private val context: Context,
     private val settingsRepository: SettingsRepository,
@@ -93,32 +96,19 @@ class AppUpdateManager(
     private var downloadJob: Job? = null
 
     init {
-        ensureNotificationChannel()
+        appContext.ensureLedgerChannel(UPDATE_CHANNEL_ID, "应用版本更新", "下载完成后提醒安装")
         scope.launch(Dispatchers.IO) {
             cleanupStaleFiles(keepFileName = null)
         }
     }
 
-    fun currentVersionName(): String = runCatching {
-        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            appContext.packageManager.getPackageInfo(
-                appContext.packageName,
-                PackageManager.PackageInfoFlags.of(0)
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            appContext.packageManager.getPackageInfo(appContext.packageName, 0)
-        }
-        info.versionName.orEmpty()
-    }.getOrDefault("")
+    fun currentVersionName(): String = readVersionName(appContext)
 
     fun setAppInForeground(foreground: Boolean) {
         appInForeground = foreground
     }
 
-    /**
-     * 主页面恢复前台时调用：若刚从「安装未知应用」系统授权页返回且已获权，直接继续拉起安装器。
-     */
+    /** 返回应用时继续用户已授权的安装。 */
     fun onActivityResumed(activityContext: Context) {
         if (!awaitingInstallPermission) return
         if (!AppUpdateInstaller.canInstallPackages(activityContext)) return
@@ -130,9 +120,7 @@ class AppUpdateManager(
         }
     }
 
-    /**
-     * 冷启动静默检查（24 小时冷却，不阻断首屏；整个进程生命周期只触发一次）
-     */
+    /** 每个进程最多自动检查一次。 */
     fun maybeAutoCheckOnLaunch() {
         if (!autoCheckStarted.compareAndSet(false, true)) return
         val settings = settingsRepository.current
@@ -239,7 +227,7 @@ class AppUpdateManager(
     }
 
     fun ignoreCurrentRelease() {
-        val release = currentRelease() ?: return
+        val release = _state.value.release ?: return
         settingsRepository.update { it.copy(ignoredUpdateTag = release.tagName) }
         _badgeRelease.value = null
         _sheetVisible.value = false
@@ -249,7 +237,7 @@ class AppUpdateManager(
     }
 
     fun startDownload() {
-        val release = currentRelease() ?: return
+        val release = _state.value.release ?: return
         val downloadUrl = release.apkDownloadUrl
         if (downloadUrl.isNullOrBlank()) {
             if (AppUpdateInstaller.openInBrowser(appContext, release.htmlUrl)) {
@@ -410,9 +398,6 @@ class AppUpdateManager(
         downloadJob = null
     }
 
-    /**
-     * 触发安装：若尚未授权「安装未知应用」，打开系统授权页并记住待安装状态。
-     */
     fun triggerInstall(activityContext: Context): InstallTriggerOutcome {
         val ready = _state.value as? AppUpdateUiState.ReadyToInstall
         if (ready == null) {
@@ -453,9 +438,7 @@ class AppUpdateManager(
             .onSuccess { AppLogger.i("Update", "已拉起系统安装器") }
             .onFailure { AppLogger.w("Update", "拉起系统安装器失败：${it.javaClass.simpleName}") }
 
-    /**
-     * 处理来自「下载完成」系统通知的点击事件（即使进程重建也能安全校验缓存路径并拉起安装）
-     */
+    /** 进程重建后仍需校验通知中的安装包路径。 */
     fun handleNotificationTap(activityContext: Context, apkPathFromIntent: String?) {
         NotificationManagerCompat.from(appContext).cancel(UPDATE_NOTIFICATION_ID)
         val current = _state.value
@@ -539,14 +522,6 @@ class AppUpdateManager(
         }
     }
 
-    private fun currentRelease(): ReleaseInfo? = when (val s = _state.value) {
-        is AppUpdateUiState.Available -> s.release
-        is AppUpdateUiState.Downloading -> s.release
-        is AppUpdateUiState.ReadyToInstall -> s.release
-        is AppUpdateUiState.Error -> s.release
-        else -> null
-    }
-
     private fun updatesDir(): File {
         val dir = File(appContext.cacheDir, "updates")
         if (!dir.exists()) dir.mkdirs()
@@ -584,20 +559,6 @@ class AppUpdateManager(
             if (matchesInstalled || ageMillis > 7L * 24L * 60L * 60L * 1000L || keepFileName != null) {
                 file.delete()
             }
-        }
-    }
-
-    private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                UPDATE_CHANNEL_ID,
-                "应用版本更新",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "后台下载新版本安装包完成后的安装提醒"
-            }
-            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.createNotificationChannel(channel)
         }
     }
 

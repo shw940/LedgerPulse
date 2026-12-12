@@ -17,11 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-/**
- * 系统通知实时监听服务：
- * 仅在内存中提取标题与正文送入 TransactionPipeline（并行提取 + 串行关联落库），绝不直接落盘原文。
- * 命中预过滤后短暂持有 PARTIAL_WAKE_LOCK，防止息屏/Doze 中断远端 AI 识别请求。
- */
+/** 仅为通过预过滤的通知持有唤醒锁，避免息屏打断识别。 */
 class LedgerNotificationListenerService : NotificationListenerService() {
 
     private val app by lazy { application as LedgerApp }

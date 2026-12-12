@@ -126,7 +126,7 @@ internal class CaptureDraftViewModel private constructor(
         if (selected.isEmpty() || uiState.value.draft.transactionType != TransactionType.EXPENSE || uiState.value.period != null) return
         recognitionJob?.cancel()
         recognitionJob = viewModelScope.launch {
-            val message = if (selected.size == 1) "正在识别图片..." else "正在联合识别 ${selected.size} 张图片..."
+            val message = if (selected.size == 1) "正在识别…" else "正在识别 ${selected.size} 张图片…"
             setBanner(RecognizeBannerTone.LOADING, message)
             try {
                 val extracted = withContext(Dispatchers.IO) {
@@ -140,7 +140,7 @@ internal class CaptureDraftViewModel private constructor(
                 }
                 if (extracted.isAmbiguous || !extracted.isExpense || extracted.transactionType != TransactionType.EXPENSE) {
                     setBanner(RecognizeBannerTone.ERROR, extracted.ignoreReason.ifBlank {
-                        if (extracted.isAmbiguous) "检测到多笔不同订单，请分开选图识别" else "未识别到有效支出，收入请手动录入"
+                        if (extracted.isAmbiguous) "包含多笔订单，请分开识别" else "未识别到支出，收入请手动录入"
                     })
                     return@launch
                 }
@@ -163,7 +163,7 @@ internal class CaptureDraftViewModel private constructor(
                     it.copy(
                         draft = draft, expression = LedgerCalculator.formatMinor(draft.amountMinor, draft.currency),
                         bannerState = RecognizeBannerState(
-                            RecognizeBannerTone.SUCCESS, "已识别${draft.transactionType.label}，请核对后保存"
+                            RecognizeBannerTone.SUCCESS, "请核对识别结果后保存"
                         )
                     )
                 }

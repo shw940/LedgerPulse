@@ -29,10 +29,7 @@ import com.solstice.ledger.core.model.MoneyFormatters
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
-/**
- * 金额滚动数字：数值变化时 400ms 从旧值平滑滚到新值（切月、记账后总额变化时提供因果反馈）。
- * 首次出现不滚动，避免进页面就「数钱」的装饰感。
- */
+/** 首次显示直接用目标金额。 */
 @Composable
 fun AnimatedMoneyText(
     amountMinor: Long,
@@ -61,9 +58,7 @@ fun AnimatedMoneyText(
     )
 }
 
-/**
- * 月份/周期标题切换：向后翻从右滑入、向前翻从左滑入，表达时间方向。
- */
+/** 时间前进时从右滑入，回退时从左滑入。 */
 @Composable
 fun <T : Comparable<T>> DirectionalSlideContent(
     target: T,
@@ -85,11 +80,6 @@ fun <T : Comparable<T>> DirectionalSlideContent(
     ) { value -> content(value) }
 }
 
-/**
- * 轻按压缩放反馈（默认 0.96x，无回弹），用于卡片、宫格、可点击行。
- * 用法：`val src = remember { MutableInteractionSource() }`，
- * `Modifier.pressScaleEffect(src).clickable(interactionSource = src, indication = ripple()) { ... }`
- */
 @Composable
 fun Modifier.pressScaleEffect(
     interactionSource: MutableInteractionSource,

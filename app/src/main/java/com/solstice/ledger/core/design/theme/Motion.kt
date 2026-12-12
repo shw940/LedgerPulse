@@ -8,10 +8,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 
-/**
- * 清记统一动效规范（对齐 MD3 Motion：Emphasized / Standard 缓动 + 短中长时长）。
- * 原则：天天点的操作即时响应，动效只用于解释「从哪来、到哪去、发生了什么」；不做装饰性漂浮/晃动。
- */
 object LedgerMotion {
     /** MD3 Emphasized：进入、展开、页面级转场 */
     val Emphasized = CubicBezierEasing(0.2f, 0f, 0f, 1f)

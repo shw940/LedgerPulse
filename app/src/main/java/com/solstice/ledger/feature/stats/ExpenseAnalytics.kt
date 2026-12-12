@@ -90,6 +90,8 @@ object ExpenseAnalytics {
     ): PeriodStatsSummary {
         val window = buildWindow(periodType, offset, today, zone)
         val isCurrentPeriod = today >= window.startDate && today < window.endDateExclusive
+        val elapsedEnd = if (isCurrentPeriod) today.plusDays(1) else window.endDateExclusive
+        val elapsedDays = ChronoUnit.DAYS.between(window.startDate, elapsedEnd)
         val inPeriod = allExpenses.filter {
             !it.isRefunded && it.transactionType == transactionType &&
                 it.occurredAt in window.startMillis until window.endMillis &&
@@ -105,7 +107,7 @@ object ExpenseAnalytics {
         val total = current.sumOf { it.amountMinor }
         val divisor = when (periodType) {
             StatsPeriodType.YEAR -> if (isCurrentPeriod) today.monthValue.toLong() else 12L
-            else -> window.elapsedDays
+            else -> elapsedDays
         }
         val categories = current.groupBy { it.primaryName }.map { (name, bills) ->
             val sum = bills.sumOf { it.amountMinor }
@@ -126,7 +128,7 @@ object ExpenseAnalytics {
             expenseCount = current.size,
             categories = categories,
             trendBuckets = buildTrendBuckets(periodType, window.startDate, window.endDateExclusive, current, zone),
-            elapsedDays = window.elapsedDays.toInt(),
+            elapsedDays = elapsedDays.toInt(),
             // 按分四舍五入。先取余，避免在大额合计上直接加半个分母导致溢出。
             trendAverageMinor = total / divisor + if ((total % divisor) * 2 >= divisor) 1L else 0L,
             isCurrentPeriod = isCurrentPeriod
@@ -167,11 +169,7 @@ object ExpenseAnalytics {
     internal fun weekOffsetForDate(date: LocalDate, today: LocalDate): Int =
         ChronoUnit.WEEKS.between(today.with(DayOfWeek.MONDAY), date.with(DayOfWeek.MONDAY)).toInt()
 
-    /**
-     * 计算给定月份在「周」视图下的默认锚定周偏移量：
-     * - 若为当前月（或未来月），返回 0（本周）；
-     * - 若为历史月，锚定在该月内最后一个完整自然周（周一至周日全部落在该月内）。
-     */
+    /** 历史月份选月内最后一个完整周，当前月和未来月份选本周。 */
     fun defaultWeekOffsetForMonth(
         month: YearMonth,
         today: LocalDate = LocalDate.now()
@@ -187,8 +185,7 @@ object ExpenseAnalytics {
         val endDateExclusive: LocalDate,
         val startMillis: Long,
         val endMillis: Long,
-        val label: String,
-        val elapsedDays: Long
+        val label: String
     )
 
     private fun buildWindow(
@@ -197,67 +194,31 @@ object ExpenseAnalytics {
         today: LocalDate,
         zone: ZoneId
     ): PeriodWindow {
+        fun window(start: LocalDate, end: LocalDate, label: String) = PeriodWindow(
+            startDate = start,
+            endDateExclusive = end,
+            startMillis = start.atStartOfDay(zone).toInstant().toEpochMilli(),
+            endMillis = end.atStartOfDay(zone).toInstant().toEpochMilli(),
+            label = label
+        )
+
         return when (periodType) {
             StatsPeriodType.WEEK -> {
-                val baseMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-                val start = baseMonday.plusWeeks(offset.toLong())
-                val endExcl = start.plusWeeks(1)
-                val endIncl = endExcl.minusDays(1)
-                val crossYear = start.year != endIncl.year
+                val start = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).plusWeeks(offset.toLong())
+                val sunday = start.plusDays(6)
+                val crossYear = start.year != sunday.year
                 val startFmt = if (crossYear || start.year != today.year) fullDateFmt else shortDateFmt
                 val endFmt = if (crossYear) fullDateFmt else shortDateFmt
-                val label = "${start.format(startFmt)} – ${endIncl.format(endFmt)}"
-                val elapsed = computeElapsedDays(start, endExcl, today)
-                PeriodWindow(
-                    startDate = start,
-                    endDateExclusive = endExcl,
-                    startMillis = start.atStartOfDay(zone).toInstant().toEpochMilli(),
-                    endMillis = endExcl.atStartOfDay(zone).toInstant().toEpochMilli(),
-                    label = label,
-                    elapsedDays = elapsed
-                )
+                window(start, start.plusWeeks(1), "${start.format(startFmt)} – ${sunday.format(endFmt)}")
             }
-
             StatsPeriodType.MONTH -> {
-                val ym = YearMonth.from(today).plusMonths(offset.toLong())
-                val start = ym.atDay(1)
-                val endExcl = ym.plusMonths(1).atDay(1)
-                val label = "${ym.year}年${ym.monthValue}月"
-                val elapsed = computeElapsedDays(start, endExcl, today)
-                PeriodWindow(
-                    startDate = start,
-                    endDateExclusive = endExcl,
-                    startMillis = start.atStartOfDay(zone).toInstant().toEpochMilli(),
-                    endMillis = endExcl.atStartOfDay(zone).toInstant().toEpochMilli(),
-                    label = label,
-                    elapsedDays = elapsed
-                )
+                val month = YearMonth.from(today).plusMonths(offset.toLong())
+                window(month.atDay(1), month.plusMonths(1).atDay(1), "${month.year}年${month.monthValue}月")
             }
-
             StatsPeriodType.YEAR -> {
-                val year = today.year + offset
-                val start = LocalDate.of(year, 1, 1)
-                val endExcl = LocalDate.of(year + 1, 1, 1)
-                val label = "${year}年"
-                val elapsed = computeElapsedDays(start, endExcl, today)
-                PeriodWindow(
-                    startDate = start,
-                    endDateExclusive = endExcl,
-                    startMillis = start.atStartOfDay(zone).toInstant().toEpochMilli(),
-                    endMillis = endExcl.atStartOfDay(zone).toInstant().toEpochMilli(),
-                    label = label,
-                    elapsedDays = elapsed
-                )
+                val start = LocalDate.of(today.year + offset, 1, 1)
+                window(start, start.plusYears(1), "${start.year}年")
             }
-        }
-    }
-
-    private fun computeElapsedDays(start: LocalDate, endExcl: LocalDate, today: LocalDate): Long {
-        val totalDays = ChronoUnit.DAYS.between(start, endExcl).coerceAtLeast(1L)
-        return when {
-            !today.isBefore(endExcl) -> totalDays
-            today.isBefore(start) -> totalDays
-            else -> (ChronoUnit.DAYS.between(start, today) + 1L).coerceIn(1L, totalDays)
         }
     }
 
@@ -269,37 +230,22 @@ object ExpenseAnalytics {
         zone: ZoneId
     ): List<TrendBucket> {
         return when (periodType) {
-            StatsPeriodType.WEEK -> {
-                val byDate = expenses.groupBy { Instant.ofEpochMilli(it.occurredAt).atZone(zone).toLocalDate() }
-                (0 until 7).map { idx ->
-                    val d = startDate.plusDays(idx.toLong())
-                    val list = byDate[d].orEmpty()
-                    TrendBucket(
-                        shortLabel = weekDayNames[idx],
-                        fullLabel = "${d.format(monthDayFmt)} ${weekDayNames[idx]}",
-                        amountMinor = list.sumOf { it.amountMinor },
-                        expenses = list
-                    )
-                }
-            }
-
-            StatsPeriodType.MONTH -> {
+            StatsPeriodType.WEEK, StatsPeriodType.MONTH -> {
                 val byDate = expenses.groupBy { Instant.ofEpochMilli(it.occurredAt).atZone(zone).toLocalDate() }
                 val days = ChronoUnit.DAYS.between(startDate, endDateExclusive).toInt()
-                (0 until days).map { idx ->
-                    val d = startDate.plusDays(idx.toLong())
-                    val list = byDate[d].orEmpty()
-                    val dayNum = d.dayOfMonth
-                    val shortLabel = "${dayNum}日"
+                val weekly = periodType == StatsPeriodType.WEEK
+                List(days) { idx ->
+                    val date = startDate.plusDays(idx.toLong())
+                    val bills = byDate[date].orEmpty()
+                    val label = date.format(monthDayFmt)
                     TrendBucket(
-                        shortLabel = shortLabel,
-                        fullLabel = d.format(monthDayFmt),
-                        amountMinor = list.sumOf { it.amountMinor },
-                        expenses = list
+                        shortLabel = if (weekly) weekDayNames[idx] else "${date.dayOfMonth}日",
+                        fullLabel = if (weekly) "$label ${weekDayNames[idx]}" else label,
+                        amountMinor = bills.sumOf { it.amountMinor },
+                        expenses = bills
                     )
                 }
             }
-
             StatsPeriodType.YEAR -> {
                 val byMonth = expenses.groupBy { Instant.ofEpochMilli(it.occurredAt).atZone(zone).monthValue }
                 (1..12).map { m ->

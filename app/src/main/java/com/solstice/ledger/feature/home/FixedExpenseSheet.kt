@@ -100,7 +100,7 @@ internal fun FixedExpenseSheet(
                     }
                     LazyColumn(Modifier.weight(1f, fill = false)) {
                         if (pending.isEmpty() && linked.isEmpty() && skipped.isEmpty()) item {
-                            Hint("${month.year}年${month.monthValue}月暂无固定支出")
+                            Hint("本月暂无固定支出")
                         }
                         items(pending) { due ->
                             val status = if (!due.isDue(now)) "计划" else "待确认"
@@ -134,18 +134,18 @@ internal fun FixedExpenseSheet(
                         if (plan.note.isNotBlank()) Text(plan.note, style = MaterialTheme.typography.bodyMedium)
                         if (due.isDue(now)) {
                             if (matches.isNotEmpty()) {
-                                Hint("当天已有同金额支出，选择已有账单可避免重复入账。")
+                                Hint("当天有同金额支出，关联后不会重复记账。")
                                 matches.forEach { bill ->
                                     PlanLine(expenseRowTitle(bill), LedgerTimeFormatters.formatTime(bill.occurredAt), "关联这笔") {
                                         runAction { store.resolve(due, existingId = bill.id); onDay(due.date) }
                                     }
                                 }
-                            } else Hint("确认后计入当天支出，不会发起扣款。")
+                            } else Hint("确认后入账，不会扣款。")
                             Button(onClick = { runAction { store.resolve(due); onDay(due.date) } },
                                 enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                                 Text(if (matches.isEmpty()) "确认入账" else "仍然另记一笔")
                             }
-                        } else Hint("尚未到期，不计入支出。到期后可在明细确认。")
+                        } else Hint("到期后可在明细确认入账。")
                         OutlinedButton(onClick = { runAction { store.resolve(due, skip = true); onPanel(null) } },
                             enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("跳过这一次") }
                         TextButton(onClick = { onEdit(plan) },
@@ -197,7 +197,7 @@ internal fun FixedExpenseScreen(
         TopAppBar(
             title = { Text("固定支出") },
             actions = {
-                TextButton(onClick = onAdd) {
+                if (plans.isNotEmpty()) TextButton(onClick = onAdd) {
                     Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
                     Text("添加")
                 }
@@ -221,9 +221,8 @@ internal fun FixedExpenseScreen(
             }
             if (plans.isEmpty()) item {
                 Column(Modifier.fillMaxWidth().padding(top = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Rounded.Repeat, null, Modifier.size(44.dp), tint = colors.primary)
-                    Text("还没有固定支出", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
-                    Hint("适合房租、通勤月卡和会员订阅，到期后确认入账。")
+                    Text("还没有固定支出", style = MaterialTheme.typography.titleMedium)
+                    Hint("到期后确认才会入账。")
                     FilledTonalButton(onClick = onAdd) { Text("添加固定支出") }
                 }
             }

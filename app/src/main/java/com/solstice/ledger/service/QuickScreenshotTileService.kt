@@ -8,9 +8,6 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.solstice.ledger.MainActivity
 
-/**
- * 系统通知栏快捷磁贴：一键拉起清记并直达「主动截图 VLM 识别」页。
- */
 class QuickScreenshotTileService : TileService() {
 
     override fun onStartListening() {

@@ -2,6 +2,8 @@ package com.solstice.ledger.service
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -20,33 +22,21 @@ data class PermissionStatus(
     val notificationListenerGranted: Boolean = false,
     val postNotificationsGranted: Boolean = true,
     val batteryOptimizationIgnored: Boolean = false
+)
+
+internal fun Context.ensureLedgerChannel(
+    id: String,
+    name: String,
+    description: String,
+    importance: Int = NotificationManager.IMPORTANCE_DEFAULT
 ) {
-    /** 自动记账核心权限是否已就绪（通知使用权为必需项） */
-    val isCoreReady: Boolean
-        get() = notificationListenerGranted
-
-    /** 全部推荐权限是否均已开启 */
-    val allGranted: Boolean
-        get() = notificationListenerGranted && postNotificationsGranted && batteryOptimizationIgnored
-
-    /** 未开启的权限数量（用于设置页分区状态摘要） */
-    val missingCount: Int
-        get() = listOf(
-            notificationListenerGranted,
-            postNotificationsGranted,
-            batteryOptimizationIgnored
-        ).count { !it }
+    val channel = NotificationChannel(id, name, importance).also { it.description = description }
+    getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
 }
 
-/**
- * 通知使用权、提醒通知权限与忽略电池优化的真实状态检测及系统设置直达工具：
- * 1. 使用系统真实授权列表（NotificationManagerCompat.getEnabledListenerPackages），
- *    避免覆盖安装/冷启动时因 onListenerConnected 尚未回调导致的误报；
- * 2. 若已获系统授权但服务尚未连接，自动调用 requestRebind() 请求系统立即重新绑定；
- * 3. 提供忽略电池优化与应用信息页（用于 Android 13+ 允许受限设置）的一键直达。
- */
 object NotificationPermissionHelper {
 
+    // 冷启动时监听服务可能尚未连接，以系统授权列表为准。
     fun isListenerPermissionGranted(context: Context): Boolean {
         val enabledPackages = NotificationManagerCompat.getEnabledListenerPackages(context)
         return enabledPackages.contains(context.packageName)

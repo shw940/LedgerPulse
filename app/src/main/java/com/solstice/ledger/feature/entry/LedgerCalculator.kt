@@ -3,9 +3,6 @@ package com.solstice.ledger.feature.entry
 import java.math.BigDecimal
 import com.solstice.ledger.core.model.MoneyFormatters
 
-/**
- * 记账页计算器算式求值器（支持 + / - 连续运算与 2 位小数约束）
- */
 internal object LedgerCalculator {
     fun formatMinor(amountMinor: Long, currency: String = "CNY"): String = MoneyFormatters.formatPlainNumber(amountMinor, currency)
 
@@ -28,15 +25,10 @@ internal object LedgerCalculator {
 
     fun appendOperator(expr: String, op: Char): String {
         if (expr.isEmpty()) return ""
-        val last = expr.last()
-        return when {
-            last == '+' || last == '-' -> expr.dropLast(1) + op
-            last == '.' -> expr.dropLast(1) + op
-            else -> expr + op
-        }
+        return if (expr.last() in "+-.") expr.dropLast(1) + op else expr + op
     }
 
-    fun backspace(expr: String): String = if (expr.isNotEmpty()) expr.dropLast(1) else ""
+    fun backspace(expr: String): String = expr.dropLast(1)
 
     fun hasPendingOperator(expr: String): Boolean =
         expr.drop(1).any { it == '+' || it == '-' }

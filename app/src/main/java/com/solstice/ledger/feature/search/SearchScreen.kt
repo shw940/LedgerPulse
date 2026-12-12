@@ -69,13 +69,9 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import com.solstice.ledger.core.design.CategoryIconBadge
-import com.solstice.ledger.core.design.MultiEvidenceBadge
-import com.solstice.ledger.core.design.expenseRowSubtitle
-import com.solstice.ledger.core.design.expenseRowTitle
+import com.solstice.ledger.core.design.ExpenseListItem
 import com.solstice.ledger.core.design.hideSheetThen
 import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.core.design.theme.LedgerSemanticColors
@@ -162,7 +158,6 @@ fun SearchScreen(
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
         ) {
-            // MD3 无边框胶囊搜索条（Google 官方 SearchBar 样式）
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -273,8 +268,17 @@ fun SearchScreen(
                 )
             }
 
-            // 结果汇总条
             val currentResult = result ?: return@Column
+            if (currentResult.expenses.isEmpty()) {
+                Text(
+                    text = if (filter.hasActiveFilters) "未找到匹配账单" else "暂无账单",
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp)
+                )
+                return@Column
+            }
+
             val expenseTotals = currentResult.expenseTotalByCurrency
             val incomeTotals = currentResult.incomeTotalByCurrency
             val incomeColor = LedgerSemanticColors.income()
@@ -317,70 +321,41 @@ fun SearchScreen(
                 }
             }
 
-            if (currentResult.expenses.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 32.dp, vertical = 64.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.size(40.dp)
-                    )
-                    Text(
-                        text = "未找到匹配账单",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (filter.hasActiveFilters) {
-                        Text(
-                            text = "试试更换关键词或点击右上角重置筛选",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+            val lastIdx = currentResult.expenses.lastIndex
+            val sectionColor = MaterialTheme.colorScheme.surfaceContainer
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().imePadding(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp)
+            ) {
+                itemsIndexed(currentResult.expenses, key = { _, item -> item.id }) { idx, expense ->
+                    val shape = when {
+                        lastIdx == 0 -> RoundedCornerShape(16.dp)
+                        idx == 0 -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+                        idx == lastIdx -> RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
+                        else -> RoundedCornerShape(0.dp)
                     }
-                }
-            } else {
-                // 连续分组表面容器 + 原生 MD3 ListItem（保持 LazyColumn 虚拟化性能）
-                val lastIdx = currentResult.expenses.lastIndex
-                val sectionColor = MaterialTheme.colorScheme.surfaceContainer
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().imePadding(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp)
-                ) {
-                    itemsIndexed(currentResult.expenses, key = { _, item -> item.id }) { idx, expense ->
-                        val shape = when {
-                            lastIdx == 0 -> RoundedCornerShape(16.dp)
-                            idx == 0 -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-                            idx == lastIdx -> RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
-                            else -> RoundedCornerShape(0.dp)
-                        }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .animateItem(
-                                    fadeInSpec = LedgerMotion.fadeSpec(LedgerMotion.MEDIUM),
-                                    placementSpec = LedgerMotion.itemPlacement,
-                                    fadeOutSpec = LedgerMotion.fadeSpec()
-                                )
-                                .clip(shape)
-                                .background(sectionColor)
-                        ) {
-                            SearchExpenseListItem(
-                                expense = expense,
-                                onClick = { onExpenseClick(expense.id) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateItem(
+                                fadeInSpec = LedgerMotion.fadeSpec(LedgerMotion.MEDIUM),
+                                placementSpec = LedgerMotion.itemPlacement,
+                                fadeOutSpec = LedgerMotion.fadeSpec()
                             )
-                            if (idx < lastIdx) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = 72.dp, end = 16.dp),
-                                    thickness = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant
-                                )
-                            }
+                            .clip(shape)
+                            .background(sectionColor)
+                    ) {
+                        ExpenseListItem(
+                            expense = expense,
+                            withDate = true,
+                            onClick = { onExpenseClick(expense.id) }
+                        )
+                        if (idx < lastIdx) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 72.dp, end = 16.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant
+                            )
                         }
                     }
                 }
@@ -519,63 +494,4 @@ private fun OptionPickerSheet(
             }
         }
     }
-}
-
-@Composable
-private fun SearchExpenseListItem(
-    expense: Expense,
-    onClick: () -> Unit
-) {
-    ListItem(
-        headlineContent = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = expenseRowTitle(expense),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                MultiEvidenceBadge(count = expense.evidenceCount)
-            }
-        },
-        supportingContent = {
-            Text(
-                text = expenseRowSubtitle(expense, withDate = true),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
-        leadingContent = {
-            CategoryIconBadge(
-                primary = expense.categoryPrimary,
-                secondary = expense.categorySecondary,
-                type = expense.transactionType,
-                size = 40.dp
-            )
-        },
-        trailingContent = {
-            Text(
-                text = MoneyFormatters.formatSignedAmount(
-                    amountMinor = expense.amountMinor,
-                    currency = expense.currency,
-                    type = expense.transactionType
-                ),
-                style = MaterialTheme.typography.titleMedium,
-                color = if (expense.transactionType == TransactionType.INCOME) {
-                    LedgerSemanticColors.income()
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                }
-            )
-        },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier.clickable(onClick = onClick)
-    )
 }

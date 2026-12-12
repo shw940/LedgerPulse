@@ -1,8 +1,6 @@
 package com.solstice.ledger.feature.settings
 
 import android.Manifest
-import android.content.Context
-import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -99,7 +97,6 @@ import com.solstice.ledger.core.apps.InstalledAppSource
 import com.solstice.ledger.core.design.AiModelConfigForm
 import com.solstice.ledger.core.design.AutoCapturePermissionGroup
 import com.solstice.ledger.core.design.SettingsSectionLabel
-import com.solstice.ledger.core.design.aiModelSummary
 import com.solstice.ledger.core.design.monitoredAppsContent
 import com.solstice.ledger.core.design.rememberMonitoredAppsState
 import com.solstice.ledger.core.design.theme.LedgerMotion
@@ -117,13 +114,10 @@ import com.solstice.ledger.core.model.ReleaseInfo
 import com.solstice.ledger.core.model.UserMemory
 import com.solstice.ledger.core.store.SettingsRepository
 import com.solstice.ledger.service.KeepAliveService
+import com.solstice.ledger.feature.update.readVersionName
 import com.solstice.ledger.service.NotificationPermissionHelper
 import com.solstice.ledger.service.PermissionStatus
 import kotlin.math.roundToInt
-
-// ---------------------------------------------------------------------------------------------
-// 页面骨架
-// ---------------------------------------------------------------------------------------------
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -201,10 +195,6 @@ private fun SettingsGroup(content: @Composable () -> Unit) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// 入口列表
-// ---------------------------------------------------------------------------------------------
-
 @Composable
 fun SettingsHomeScreen(
     settings: AiSettings,
@@ -225,11 +215,10 @@ fun SettingsHomeScreen(
 ) {
     val context = LocalContext.current
     val versionName = remember { readVersionName(context) }
-    val needsCorePermission = settings.listenerEnabled && !permissionStatus.isCoreReady
-    val needsMonitoredApps = settings.listenerEnabled && permissionStatus.isCoreReady && settings.monitoredPackages.isEmpty()
     val bannerKind = when {
-        needsCorePermission -> SettingsHomeBanner.PERMISSION
-        needsMonitoredApps -> SettingsHomeBanner.MONITORED_APPS
+        !settings.listenerEnabled -> null
+        !permissionStatus.notificationListenerGranted -> SettingsHomeBanner.PERMISSION
+        settings.monitoredPackages.isEmpty() -> SettingsHomeBanner.MONITORED_APPS
         else -> null
     }
     var lastBanner by remember { mutableStateOf(SettingsHomeBanner.PERMISSION) }
@@ -237,33 +226,17 @@ fun SettingsHomeScreen(
         if (bannerKind != null) lastBanner = bannerKind
     }
 
-    val aboutSummary: String
-    val aboutSummaryKey: String
-    when {
-        updateState is AppUpdateUiState.Downloading -> {
-            val pct = updateState.progressFraction?.let { "${(it * 100f).roundToInt()}%" } ?: "…"
-            aboutSummary = "下载中 $pct"
-            aboutSummaryKey = "downloading"
-        }
-        updateState is AppUpdateUiState.ReadyToInstall -> {
-            aboutSummary = "待安装 ${updateState.release.displayTag}"
-            aboutSummaryKey = "ready"
-        }
-        badgeRelease != null -> {
-            aboutSummary = "发现 ${badgeRelease.displayTag}"
-            aboutSummaryKey = "available"
-        }
-        else -> {
-            aboutSummary = versionName
-            aboutSummaryKey = "version"
-        }
+    val (aboutSummaryKey, aboutSummary) = when {
+        updateState is AppUpdateUiState.Downloading -> "downloading" to updateState.progressLabel()
+        updateState is AppUpdateUiState.ReadyToInstall -> "ready" to "待安装 ${updateState.release.displayTag}"
+        badgeRelease != null -> "available" to "发现 ${badgeRelease.displayTag}"
+        else -> "version" to versionName
     }
 
     val autoSummary = when {
         !settings.listenerEnabled -> "未开启"
-        !permissionStatus.isCoreReady -> "缺 ${permissionStatus.missingCount} 项权限"
-        settings.monitoredPackages.isEmpty() -> "未选应用"
-        permissionStatus.missingCount > 0 -> "缺 ${permissionStatus.missingCount} 项权限"
+        bannerKind == SettingsHomeBanner.MONITORED_APPS -> "未选应用"
+        bannerKind == SettingsHomeBanner.PERMISSION -> "未就绪"
         else -> "已开启 · ${settings.monitoredPackages.size} 个应用"
     }
 
@@ -285,12 +258,12 @@ fun SettingsHomeScreen(
                 ) { kind ->
                     when (kind) {
                         SettingsHomeBanner.PERMISSION -> AlertBanner(
-                            message = "未开启通知使用权，无法自动记账",
+                            message = "自动记账需要通知使用权",
                             actionLabel = "去开启",
                             onAction = onOpenPermissionSheet
                         )
                         SettingsHomeBanner.MONITORED_APPS -> AlertBanner(
-                            message = "还没选择要监听的应用，无法自动记账",
+                            message = "请选择要监听的应用",
                             actionLabel = "去选择",
                             onAction = onOpenMonitoredApps
                         )
@@ -306,7 +279,7 @@ fun SettingsHomeScreen(
                 SettingsEntry(
                     icon = Icons.Rounded.Repeat,
                     title = "固定支出",
-                    summary = "管理每日、每周或每月的支出计划",
+                    summary = "管理计划",
                     onClick = onOpenFixed
                 )
                 GroupDivider(startIndent = EntryDividerIndent)
@@ -314,14 +287,14 @@ fun SettingsHomeScreen(
                     icon = Icons.Rounded.NotificationsActive,
                     title = "自动记账",
                     summary = autoSummary,
-                    isAlert = needsCorePermission || needsMonitoredApps,
+                    isAlert = bannerKind != null,
                     onClick = onOpenAutoCapture
                 )
                 GroupDivider(startIndent = EntryDividerIndent)
                 SettingsEntry(
                     icon = Icons.Rounded.AutoAwesome,
                     title = "AI 模型",
-                    summary = aiModelSummary(settings),
+                    summary = if (settings.modelConfig.isConfigured) settings.modelConfig.modelId.trim() else "未配置",
                     onClick = onOpenAiModel
                 )
                 GroupDivider(startIndent = EntryDividerIndent)
@@ -450,19 +423,8 @@ private fun SettingsEntry(
     )
 }
 
-private fun readVersionName(context: Context): String = runCatching {
-    val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
-    } else {
-        @Suppress("DEPRECATION")
-        context.packageManager.getPackageInfo(context.packageName, 0)
-    }
-    info.versionName
-}.getOrNull().orEmpty()
-
-// ---------------------------------------------------------------------------------------------
-// 自动记账
-// ---------------------------------------------------------------------------------------------
+private fun AppUpdateUiState.Downloading.progressLabel(): String =
+    progressFraction?.let { "下载中 ${(it * 100f).roundToInt()}%" } ?: "下载中…"
 
 @Composable
 fun AutoCaptureSettingsScreen(
@@ -476,53 +438,33 @@ fun AutoCaptureSettingsScreen(
     onBack: () -> Unit
 ) {
     SettingsPageScaffold(title = "自动记账", onBack = onBack) {
-        autoCapturePageContent(
-            settings = settings,
-            permissionStatus = permissionStatus,
-            onRefreshPermissions = onRefreshPermissions,
-            onOpenPermissionSheet = onOpenPermissionSheet,
-            onOpenMonitoredApps = onOpenMonitoredApps,
-            onUpdateSettings = onUpdateSettings,
-            onNotice = onNotice
-        )
-    }
-}
-
-private fun LazyListScope.autoCapturePageContent(
-    settings: AiSettings,
-    permissionStatus: PermissionStatus,
-    onRefreshPermissions: () -> Unit,
-    onOpenPermissionSheet: () -> Unit,
-    onOpenMonitoredApps: () -> Unit,
-    onUpdateSettings: ((AiSettings) -> AiSettings) -> Unit,
-    onNotice: (String) -> Unit
-) {
-    item(key = "permissions") {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SettingsSectionLabel("系统权限")
-            AutoCapturePermissionGroup(
-                permissionStatus = permissionStatus,
-                onRefreshPermissions = onRefreshPermissions,
-                onOpenPermissionSheet = onOpenPermissionSheet
-            )
+        item(key = "permissions") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingsSectionLabel("系统权限")
+                AutoCapturePermissionGroup(
+                    permissionStatus = permissionStatus,
+                    onRefreshPermissions = onRefreshPermissions,
+                    onOpenPermissionSheet = onOpenPermissionSheet
+                )
+            }
         }
-    }
-    item(key = "switches") {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SettingsSectionLabel("监听")
-            Text(
-                "只自动记录支出，收入请手动录入。退款仅在明确对应原消费时自动抵扣。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            AutoCaptureSwitches(
-                settings = settings,
-                permissionStatus = permissionStatus,
-                onOpenPermissionSheet = onOpenPermissionSheet,
-                onOpenMonitoredApps = onOpenMonitoredApps,
-                onUpdateSettings = onUpdateSettings,
-                onNotice = onNotice
-            )
+        item(key = "switches") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingsSectionLabel("监听")
+                Text(
+                    "收入需手动记账，退款仅在匹配唯一时抵扣。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                AutoCaptureSwitches(
+                    settings = settings,
+                    permissionStatus = permissionStatus,
+                    onOpenPermissionSheet = onOpenPermissionSheet,
+                    onOpenMonitoredApps = onOpenMonitoredApps,
+                    onUpdateSettings = onUpdateSettings,
+                    onNotice = onNotice
+                )
+            }
         }
     }
 }
@@ -547,7 +489,7 @@ private fun AutoCaptureSwitches(
     SettingsGroup {
         SwitchRow(
             title = "自动监听记账",
-            supporting = "收到支付通知时自动记一笔",
+            supporting = "记录所选应用的付款通知",
             checked = settings.listenerEnabled,
             onCheckedChange = { enabled ->
                 onUpdateSettings { it.copy(listenerEnabled = enabled) }
@@ -561,7 +503,6 @@ private fun AutoCaptureSwitches(
             modifier = Modifier.clickable(onClick = onOpenMonitoredApps),
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             headlineContent = { Text("监听应用") },
-            supportingContent = { Text("仅处理勾选应用发来的付款通知") },
             trailingContent = {
                 Text(
                     text = if (monitoredCount == 0) "未选应用" else "已选 $monitoredCount 个",
@@ -573,7 +514,7 @@ private fun AutoCaptureSwitches(
         GroupDivider()
         SwitchRow(
             title = "前台保活",
-            supporting = "常驻一条静音通知，减少漏记",
+            supporting = "常驻静音通知，减少漏记",
             checked = settings.keepAliveEnabled,
             onCheckedChange = { enabled ->
                 onUpdateSettings { it.copy(keepAliveEnabled = enabled) }
@@ -583,7 +524,7 @@ private fun AutoCaptureSwitches(
         GroupDivider()
         SwitchRow(
             title = "银行短信直收",
-            supporting = "补收被系统折叠的银行短信，验证码在本机过滤",
+            supporting = "本机过滤验证码，仅识别动账短信",
             checked = settings.smsDirectListenEnabled,
             onCheckedChange = { enabled ->
                 when {
@@ -597,7 +538,6 @@ private fun AutoCaptureSwitches(
     }
 }
 
-/** 整行可点的开关行（toggleable + Role.Switch，Switch 本身不再单独接收点击） */
 @Composable
 private fun SwitchRow(
     title: String,
@@ -618,16 +558,11 @@ private fun SwitchRow(
     )
 }
 
-// ---------------------------------------------------------------------------------------------
-// 监听应用与 AI 模型
-// ---------------------------------------------------------------------------------------------
-
 @Composable
 fun MonitoredAppsSettingsScreen(
     installedAppSource: InstalledAppSource,
     settingsRepository: SettingsRepository,
     selectedPackages: Set<String>,
-    onTogglePackage: (String, Boolean) -> Unit,
     onBack: () -> Unit
 ) {
     val appsState = rememberMonitoredAppsState(installedAppSource, settingsRepository)
@@ -635,7 +570,7 @@ fun MonitoredAppsSettingsScreen(
         monitoredAppsContent(
             state = appsState,
             selected = selectedPackages,
-            onTogglePackage = onTogglePackage
+            onTogglePackage = settingsRepository::setMonitored
         )
     }
 }
@@ -661,10 +596,6 @@ fun AiModelSettingsScreen(
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// 记账记忆
-// ---------------------------------------------------------------------------------------------
 
 @Composable
 fun MemorySettingsScreen(
@@ -701,7 +632,7 @@ fun MemorySettingsScreen(
         if (memories.isEmpty()) {
             item(key = "empty") {
                 Text(
-                    text = "修改分类或合并账单后，清记会记住商户偏好，帮助下次识别。",
+                    text = "修改分类或合并账单后，商户偏好会显示在这里。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
@@ -757,7 +688,7 @@ fun MemorySettingsScreen(
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("清空全部记账记忆？") },
-            text = { Text("清空后识别会回到默认规则，无法撤销。") },
+            text = { Text("将恢复默认识别规则，无法撤销。") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -805,10 +736,6 @@ private fun MemoryRow(memory: UserMemory, onDelete: () -> Unit) {
         }
     )
 }
-
-// ---------------------------------------------------------------------------------------------
-// 外观
-// ---------------------------------------------------------------------------------------------
 
 @Composable
 fun AppearanceSettingsScreen(
@@ -907,10 +834,6 @@ private fun ThemePaletteRow(
     )
 }
 
-// ---------------------------------------------------------------------------------------------
-// 关于
-// ---------------------------------------------------------------------------------------------
-
 @Composable
 fun AboutSettingsScreen(
     expenses: List<Expense>,
@@ -925,191 +848,104 @@ fun AboutSettingsScreen(
     onBack: () -> Unit
 ) {
     SettingsPageScaffold(title = "关于", onBack = onBack) {
-        aboutPageContent(
-            expenses = expenses,
-            includePreRelease = includePreRelease,
-            updateState = updateState,
-            badgeRelease = badgeRelease,
-            logSizeBytes = logSizeBytes,
-            onCheckUpdate = onCheckUpdate,
-            onOpenUpdateSheet = onOpenUpdateSheet,
-            onTogglePreRelease = onTogglePreRelease,
-            onOpenLogs = onOpenLogs
-        )
-    }
-}
-
-private fun LazyListScope.aboutPageContent(
-    expenses: List<Expense>,
-    includePreRelease: Boolean,
-    updateState: AppUpdateUiState,
-    badgeRelease: ReleaseInfo?,
-    logSizeBytes: Long,
-    onCheckUpdate: () -> Unit,
-    onOpenUpdateSheet: () -> Unit,
-    onTogglePreRelease: (Boolean) -> Unit,
-    onOpenLogs: () -> Unit
-) {
-    item(key = "about_header") {
-        Column(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text("清记", style = MaterialTheme.typography.titleMedium)
-            Text(
-                text = "账单只存在本机，无需账号。识别时仅把相关通知或图片发给你配置的模型。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        item(key = "about_header") {
+            Column(
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("清记", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "账单保存在本机。识别时，相关通知、短信或图片会发给你配置的模型。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
-    }
-    item(key = "about_update") {
-        val context = LocalContext.current
-        val versionName = remember { readVersionName(context) }
-        val displayVersion = remember(versionName) {
-            AppVersionComparator.normalizeTag(versionName).ifBlank { versionName }
-        }
-        val isChecking = updateState is AppUpdateUiState.Checking && updateState.manual
+        item(key = "about_update") {
+            val context = LocalContext.current
+            val versionName = remember { readVersionName(context) }
+            val displayVersion = remember(versionName) {
+                AppVersionComparator.normalizeTag(versionName).ifBlank { versionName }
+            }
+            val isChecking = updateState is AppUpdateUiState.Checking && updateState.manual
+            val available = (updateState as? AppUpdateUiState.Available)?.release ?: badgeRelease
 
-        SettingsGroup {
-            AboutRow(title = "当前版本", value = displayVersion)
-            GroupDivider()
-            ListItem(
-                modifier = Modifier.clickable(enabled = !isChecking) {
-                    when (updateState) {
-                        is AppUpdateUiState.Available,
-                        is AppUpdateUiState.Downloading,
-                        is AppUpdateUiState.ReadyToInstall -> onOpenUpdateSheet()
-                        is AppUpdateUiState.Error -> {
-                            if (updateState.release != null) onOpenUpdateSheet() else onCheckUpdate()
-                        }
-                        else -> onCheckUpdate()
-                    }
-                },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                headlineContent = { Text("检查更新") },
-                trailingContent = {
-                    when {
-                        isChecking -> {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                Text(
-                                    text = "检查中…",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+            SettingsGroup {
+                AboutRow(title = "当前版本", value = displayVersion)
+                GroupDivider()
+                ListItem(
+                    modifier = Modifier.clickable(enabled = !isChecking) {
+                        if (updateState.release != null) onOpenUpdateSheet() else onCheckUpdate()
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    headlineContent = { Text("检查更新") },
+                    trailingContent = {
+                        when {
+                            isChecking -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Text(
+                                        text = "检查中…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                        }
 
-                        updateState is AppUpdateUiState.Downloading -> {
-                            val pct = updateState.progressFraction?.let { "${(it * 100f).roundToInt()}%" } ?: "…"
-                            Text(
-                                text = "下载中 $pct",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        updateState is AppUpdateUiState.ReadyToInstall -> {
-                            Text(
-                                text = "安装 ${updateState.release.displayTag}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        updateState is AppUpdateUiState.Available -> {
-                            Text(
-                                text = "发现 ${updateState.release.displayTag}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        badgeRelease != null -> {
-                            Text(
-                                text = "发现 ${badgeRelease.displayTag}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        updateState is AppUpdateUiState.UpToDate -> {
-                            Text(
-                                text = "已是最新版本",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        updateState is AppUpdateUiState.Error -> {
-                            Text(
-                                text = "检查失败，点击重试",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
-
-                        else -> {
-                            Text(
-                                text = "GitHub Releases",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            updateState is AppUpdateUiState.Downloading -> {
+                                Text(updateState.progressLabel(), color = MaterialTheme.colorScheme.primary)
+                            }
+                            updateState is AppUpdateUiState.ReadyToInstall ->
+                                Text("安装 ${updateState.release.displayTag}", color = MaterialTheme.colorScheme.primary)
+                            available != null ->
+                                Text("发现 ${available.displayTag}", color = MaterialTheme.colorScheme.primary)
+                            updateState is AppUpdateUiState.UpToDate -> Text("已是最新版本")
+                            updateState is AppUpdateUiState.Error ->
+                                Text("检查失败，点击重试", color = MaterialTheme.colorScheme.error)
+                            else -> Unit
                         }
                     }
-                }
-            )
-            GroupDivider()
-            ListItem(
-                modifier = Modifier.toggleable(
-                    value = includePreRelease,
-                    role = Role.Switch,
-                    onValueChange = onTogglePreRelease
-                ),
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                headlineContent = { Text("接收测试版") },
-                supportingContent = { Text("包含 GitHub Pre-release 尝鲜版本") },
-                trailingContent = {
-                    Switch(
-                        checked = includePreRelease,
-                        onCheckedChange = null
-                    )
-                }
-            )
+                )
+                GroupDivider()
+                SwitchRow(
+                    title = "接收测试版",
+                    supporting = null,
+                    checked = includePreRelease,
+                    onCheckedChange = onTogglePreRelease
+                )
+            }
         }
-    }
-    item(key = "about_logs") {
-        SettingsGroup {
-            ListItem(
-                modifier = Modifier.clickable(onClick = onOpenLogs),
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                headlineContent = { Text("运行日志") },
-                supportingContent = { Text("查看后台事件、排查异常或导出日志文件") },
-                trailingContent = {
-                    Text(
-                        text = if (logSizeBytes > 0L) LogFormat.formatByteSize(logSizeBytes) else "暂无",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            )
+        item(key = "about_logs") {
+            SettingsGroup {
+                ListItem(
+                    modifier = Modifier.clickable(onClick = onOpenLogs),
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    headlineContent = { Text("运行日志") },
+                    trailingContent = {
+                        Text(
+                            text = if (logSizeBytes > 0L) LogFormat.formatByteSize(logSizeBytes) else "暂无",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                )
+            }
         }
-    }
-    item(key = "about_stats") {
-        val recordedDays = remember(expenses) {
-            expenses.map { LedgerTimeFormatters.toLocalDate(it.occurredAt) }.distinct().size
-        }
-        SettingsGroup {
-            AboutRow(title = "记账天数", value = "$recordedDays 天")
-            GroupDivider()
-            AboutRow(title = "累计笔数", value = "${expenses.size} 笔")
+        item(key = "about_stats") {
+            val recordedDays = remember(expenses) {
+                expenses.map { LedgerTimeFormatters.toLocalDate(it.occurredAt) }.distinct().size
+            }
+            SettingsGroup {
+                AboutRow(title = "记账天数", value = "$recordedDays 天")
+                GroupDivider()
+                AboutRow(title = "累计笔数", value = "${expenses.size} 笔")
+            }
         }
     }
 }

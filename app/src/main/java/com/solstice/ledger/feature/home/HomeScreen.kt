@@ -44,7 +44,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material.icons.rounded.Repeat
 import com.solstice.ledger.core.store.DueExpense
 import com.solstice.ledger.core.store.FixedSchedule
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -63,8 +62,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -105,11 +102,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.solstice.ledger.core.design.AnimatedMoneyText
-import com.solstice.ledger.core.design.CategoryIconBadge
+import com.solstice.ledger.core.design.ExpenseListItem
 import com.solstice.ledger.core.design.DirectionalSlideContent
 import com.solstice.ledger.core.design.MonthPickerSheet
-import com.solstice.ledger.core.design.MultiEvidenceBadge
-import com.solstice.ledger.core.design.expenseRowSubtitle
 import com.solstice.ledger.core.design.expenseRowTitle
 import com.solstice.ledger.core.design.rememberLedgerHaptics
 import com.solstice.ledger.core.design.theme.LedgerMotion
@@ -129,16 +124,11 @@ import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.abs
 
-/** 手动记一笔保存成功后回流到明细首页的事件。 */
 data class RecordedExpenseEvent(
     val expenseId: Long,
-    /** Snackbar 文案中的金额，如「−¥18.90」/「+¥200.00」 */
     val amountText: String,
-    /** 账单发生时间：首页据此切到该月份，确保新账单可见 */
     val occurredAt: Long
 )
 
@@ -171,8 +161,11 @@ private fun filterMonth(expenses: List<Expense>, month: YearMonth): List<Expense
 }
 
 private fun summarize(monthExpenses: List<Expense>): MonthSummary {
-    val currencies = monthExpenses.map { it.currency }.distinct()
-    val currency = if (currencies.isEmpty() || "CNY" in currencies) "CNY" else currencies.first()
+    val currency = if (monthExpenses.isEmpty() || monthExpenses.any { it.currency == "CNY" }) {
+        "CNY"
+    } else {
+        monthExpenses.first().currency
+    }
     var expense = 0L
     var income = 0L
     monthExpenses.forEach {
@@ -180,17 +173,6 @@ private fun summarize(monthExpenses: List<Expense>): MonthSummary {
         if (it.transactionType == TransactionType.INCOME) income += it.amountMinor else expense += it.amountMinor
     }
     return MonthSummary(currency, expense, income)
-}
-
-private val dayHeaderFormatter = DateTimeFormatter.ofPattern("M月d日 E", Locale.CHINA)
-
-private fun dayHeaderText(date: LocalDate, today: LocalDate): String {
-    val base = date.format(dayHeaderFormatter)
-    return when (date) {
-        today -> "今天 · $base"
-        today.minusDays(1) -> "昨天 · $base"
-        else -> base
-    }
 }
 
 private const val DELETE_THRESHOLD_FRACTION = 0.35f
@@ -497,7 +479,7 @@ fun HomeScreen(
             }
 
             item(key = "dayHeader") {
-                DayGroupHeader(dayHeaderText(selectedDate, today), selectedDate == today,
+                DayGroupHeader(LedgerTimeFormatters.formatDayHeader(selectedDate, today), selectedDate == today,
                     daySummary.expenseMinor, daySummary.incomeMinor, daySummary.currency)
             }
             itemsIndexed(dayExpenses, key = { _, expense -> "exp_${expense.id}" }) { index, expense ->
@@ -911,68 +893,6 @@ private fun SwipeableExpenseRow(
             }
         }
     }
-}
-
-@Composable
-private fun ExpenseListItem(
-    fixed: Boolean,
-    expense: Expense,
-    onClick: () -> Unit
-) {
-    ListItem(
-        modifier = Modifier.clickable(onClick = onClick),
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        leadingContent = {
-            CategoryIconBadge(
-                primary = expense.categoryPrimary,
-                secondary = expense.categorySecondary,
-                type = expense.transactionType,
-                size = 36.dp
-            )
-        },
-        headlineContent = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = expenseRowTitle(expense),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (fixed) Icon(Icons.Rounded.Repeat, "固定支出", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
-                MultiEvidenceBadge(count = expense.evidenceCount)
-            }
-        },
-        supportingContent = {
-            Text(
-                text = expenseRowSubtitle(expense),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
-        trailingContent = {
-            Text(
-                text = MoneyFormatters.formatSignedAmount(
-                    amountMinor = expense.amountMinor,
-                    currency = expense.currency,
-                    type = expense.transactionType
-                ),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = if (expense.transactionType == TransactionType.INCOME) {
-                    LedgerSemanticColors.income()
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                }
-            )
-        }
-    )
 }
 
 @Composable

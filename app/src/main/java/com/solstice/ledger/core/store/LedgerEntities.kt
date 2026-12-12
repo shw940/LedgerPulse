@@ -94,9 +94,7 @@ data class TransactionEvidenceEntity(
     @ColumnInfo(name = "time_reliable", defaultValue = "0") val timeReliable: Boolean = false
 )
 
-/**
- * 通知去重指纹表（仅存哈希与元数据，绝不存通知正文）
- */
+/** 去重表只存指纹和元数据。 */
 @Entity(
     tableName = "notification_dedup_logs",
     indices = [
@@ -111,10 +109,7 @@ data class NotificationDedupEntity(
     @ColumnInfo(name = "received_at") val receivedAt: Long
 )
 
-/**
- * AI 调用失败暂存重试队列：
- * 仅用于断网/超时/接口报错时临时保存，用户重新上传处理成功后立即物理删除！
- */
+/** 失败队列临时保留原文，供用户重试。 */
 @Entity(
     tableName = "failed_notifications",
     indices = [Index(value = ["failed_at"])]
@@ -134,9 +129,6 @@ data class FailedNotificationEntity(
     @ColumnInfo(name = "source_type", defaultValue = "''") val sourceType: String = ""
 )
 
-/**
- * 本地静默自学习记忆表（仅存结构化偏好，绝不保存原始通知/短信正文）
- */
 @Entity(
     tableName = "user_memories",
     indices = [

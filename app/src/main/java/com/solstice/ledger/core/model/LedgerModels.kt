@@ -2,9 +2,6 @@ package com.solstice.ledger.core.model
 
 import androidx.compose.runtime.Immutable
 
-/**
- * 收支类型（支出 / 收入）
- */
 enum class TransactionType(val label: String) {
     EXPENSE("支出"),
     INCOME("收入");
@@ -17,9 +14,6 @@ enum class TransactionType(val label: String) {
     }
 }
 
-/**
- * 凭证采集来源类型
- */
 enum class EvidenceSourceType(val label: String) {
     NOTIFICATION("系统通知"),
     SMS("银行短信"),
@@ -28,9 +22,6 @@ enum class EvidenceSourceType(val label: String) {
     BATCH_IMPORT("批量导入")
 }
 
-/**
- * 凭证的关联状态
- */
 enum class EvidenceMatchStatus(val label: String) {
     CREATED_NEW("新建账单"),
     MATCHED("已关联"),
@@ -38,10 +29,7 @@ enum class EvidenceMatchStatus(val label: String) {
     IGNORED("已忽略")
 }
 
-/**
- * 账单可被用户手动修改并锁定的字段
- * 一旦用户手动编辑某字段，后续 AI MATCH 或拆分重算都不会覆盖该字段。
- */
+/** 用户改过的字段在后续合并和重算时保持原值。 */
 enum class ExpenseField(val key: String, val label: String) {
     AMOUNT("amount", "金额"),
     MERCHANT("merchant", "商户"),
@@ -59,9 +47,6 @@ enum class ExpenseField(val key: String, val label: String) {
     }
 }
 
-/**
- * 正式账单（Expense）：最终用于展示和统计的支出记录（第一版仅支持支出）。
- */
 @Immutable
 data class Expense(
     val id: Long = 0L,
@@ -73,43 +58,36 @@ data class Expense(
     val categorySecondary: String,
     val itemSummary: String = "",
     val legacyItems: List<ExpenseItem> = emptyList(),
-    /** 购买平台（下单处：如美团、淘宝、京东、线下门店） */
     val purchasePlatform: String = "",
-    /** 兼容旧版通道字段；新版统一以 fundingAccount 表示真实支付方式 */
+    /** 旧账单的支付渠道。新记录使用 fundingAccount。 */
     val paymentChannel: String = "",
-    /** 支付方式（真实资金出口：如微信零钱、招行储蓄卡、工行信用卡、支付宝余额） */
     val fundingAccount: String = "",
     val orderNo: String = "",
     val note: String = "",
     val occurredAt: Long,
     val createdAt: Long,
     val updatedAt: Long,
-    /** 自动合并窗口截止时间 = createdAt + 2分钟（固定不顺延） */
+    /** 自动记账的合并窗口从创建时起算，合并不顺延。 */
     val matchWindowExpiresAt: Long,
     /** 2分钟汇总提醒是否已发送或已取消 */
     val reminderHandled: Boolean = false,
     /** 用户手动编辑后是否已触发过免打扰 */
     val editedByUser: Boolean = false,
-    /** 用户手动修改并锁定的字段集合 */
     val userLockedFields: Set<ExpenseField> = emptySet(),
     /** 是否已全额退款冲销（冲销后不再计入支出统计，点击通知仍可查看留痕） */
     val isRefunded: Boolean = false,
     /** 累计已退款金额（最小货币单位整数） */
     val refundedAmountMinor: Long = 0L,
-    /** 冗余展示：已关联凭证数（查询联表/聚合填充） */
+    /** 查询时汇总，不单独存储。 */
     val evidenceCount: Int = 1
 ) {
     fun categoryDisplay(): String =
         if (categorySecondary.isNotBlank()) "$categoryPrimary / $categorySecondary" else categoryPrimary
 
-    /** 统一读取支付方式（优先真实资金账户/支付方式，回退旧版支付渠道） */
     fun paymentMethodDisplay(): String = fundingAccount.ifBlank { paymentChannel }
 }
 
-/**
- * 交易凭证（TransactionEvidence）：每次识别产生的一条纯结构化凭证。
- * 隐私原则：绝不持久化原始通知正文和原始截图文件，只保存结构化字段与事件指纹。
- */
+/** 凭证仅保存结构化字段和指纹。 */
 @Immutable
 data class TransactionEvidence(
     val id: Long = 0L,
@@ -143,11 +121,7 @@ data class TransactionEvidence(
     fun paymentMethodDisplay(): String = fundingAccount.ifBlank { paymentChannel }
 }
 
-/**
- * AI 调用失败时的临时队列记录：
- * 仅在调用大模型失败（断网/超时/报错）时暂存通知识别信息，
- * 用户点击重新上传并处理成功后立即物理删除，确保最终数据库纯结构化零原文。
- */
+/** 识别失败时暂存原文，重试成功后删除。 */
 @Immutable
 data class FailedNotificationItem(
     val id: Long = 0L,
@@ -164,9 +138,6 @@ data class FailedNotificationItem(
     val sourceType: EvidenceSourceType = EvidenceSourceType.NOTIFICATION
 )
 
-/**
- * 本地静默自学习记忆类型（纯结构化偏好，绝不保存通知/短信原文）
- */
 enum class MemoryType(val label: String) {
     MERCHANT_CATEGORY("商户分类偏好"),
     MERCHANT_ALIAS("商户别名映射"),
@@ -192,9 +163,6 @@ data class UserMemory(
     val updatedAt: Long = 0L
 )
 
-/**
- * 仅在内存中流转的原始通知/短信输入，正常路径下处理完立即丢弃不落盘。
- */
 data class RawNotificationInput(
     val packageName: String,
     val appName: String,
@@ -207,9 +175,6 @@ data class RawNotificationInput(
     val sourceType: EvidenceSourceType = EvidenceSourceType.NOTIFICATION
 )
 
-/**
- * LLM / VLM 提取出的结构化消费信息
- */
 data class ExtractedTransaction(
     val isExpense: Boolean,
     val transactionType: TransactionType = TransactionType.EXPENSE,
@@ -227,9 +192,6 @@ data class ExtractedTransaction(
     val isAmbiguous: Boolean = false
 )
 
-/**
- * 支持的远端 AI 协议类型（统一多模态模型）
- */
 enum class AiProtocol(
     val label: String,
     val defaultBaseUrl: String,
@@ -247,9 +209,6 @@ enum class AiProtocol(
     }
 }
 
-/**
- * 单一多模态模型接入配置（同时负责通知识别、语义关联与截图识别）
- */
 @Immutable
 data class AiEndpointConfig(
     val protocol: AiProtocol = AiProtocol.OPENAI_COMPATIBLE,
@@ -267,9 +226,6 @@ data class AiEndpointConfig(
     fun signature(): String = "${protocol.name}|${baseUrl.trim()}|${apiKey.trim()}|${modelId.trim()}"
 }
 
-/**
- * 应用内置正统 MD3 配色方案（默认「清透金融蓝」，支持在设置页自由切换或跟随 Android 12+ 动态色）
- */
 enum class AppThemePalette(val label: String, val subtitle: String) {
     FINANCE_BLUE("清透金融蓝", "白卡冷灰底 · 专业通透"),
     PINE_TEAL("清记松石青", "青绿品牌色 · 清爽现代"),
@@ -282,36 +238,28 @@ enum class AppThemePalette(val label: String, val subtitle: String) {
     }
 }
 
-/**
- * 自动识别使用的支付方式预设
- */
 object PaymentOptionDefaults {
     val defaultPaymentMethods: List<String> = listOf(
         "微信零钱", "支付宝余额", "花呗", "储蓄卡", "信用卡", "云闪付", "现金"
     )
 }
 
-/**
- * AI 与采集设置模型（统一单多模态模型配置）
- */
 @Immutable
 data class AiSettings(
     val modelConfig: AiEndpointConfig = AiEndpointConfig(),
     val listenerEnabled: Boolean = true,
     /** 通知监听白名单（包名）；为空表示尚未选择，此时不处理任何应用通知 */
     val monitoredPackages: Set<String> = emptySet(),
-    /** 可选原生银行短信直收开关（需 RECEIVE_SMS 权限，补齐国产 ROM 折叠短信漏单） */
+    /** 直接接收银行短信需 RECEIVE_SMS 权限。 */
     val smsDirectListenEnabled: Boolean = false,
     val keepAliveEnabled: Boolean = false,
     /** 月度总预算（最小货币单位整数，如 3000.00 元 -> 300000；0 表示未设置） */
     val monthlyBudgetMinor: Long = 0L,
-    /** 外观配色方案 */
     val themePalette: AppThemePalette = AppThemePalette.FINANCE_BLUE,
     /** 兼容旧版留存的支付方式，仅供自动识别使用 */
     val customPaymentMethods: List<String> = emptyList(),
-    /** 首次启动引导是否已完成（完成或跳过后不再出现） */
+    /** 跳过引导也算完成。 */
     val onboardingCompleted: Boolean = false,
-    /** 是否接收 GitHub Pre-release 测试版更新 */
     val includePreReleaseUpdates: Boolean = false,
     /** 上次自动检查更新成功的时间戳（毫秒），用于 24 小时冷却 */
     val lastUpdateCheckAt: Long = 0L,
