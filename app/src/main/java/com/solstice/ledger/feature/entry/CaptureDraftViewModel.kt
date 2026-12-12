@@ -80,6 +80,17 @@ internal class CaptureDraftViewModel private constructor(
     val events = eventChannel.receiveAsFlow()
     private var recognitionJob: Job? = null
 
+    /** 每次打开都创建新的会话，避免复用上一笔的金额、识图结果或识别回调。 */
+    fun start(type: TransactionType, category: QuickCategory? = null) {
+        recognitionJob?.cancel()
+        while (eventChannel.tryReceive().isSuccess) { /* 丢弃已关闭会话的事件 */ }
+        mutableState.value = CaptureEntryUiState(
+            transactionType = type,
+            categoryPrimary = category?.primary ?: CategoryTaxonomy.defaultCategory(type),
+            categorySecondary = category?.secondary.orEmpty()
+        )
+    }
+
     fun setTransactionType(type: TransactionType) {
         if (type == TransactionType.INCOME) {
             recognitionJob?.cancel()
@@ -166,7 +177,7 @@ internal class CaptureDraftViewModel private constructor(
                 mutableState.update {
                     it.withDraft(draft, LedgerCalculator.formatMinor(draft.amountMinor, draft.currency)).copy(
                         bannerState = RecognizeBannerState(
-                            RecognizeBannerTone.SUCCESS, "已识别${draft.transactionType.label}，点下一步确认保存"
+                            RecognizeBannerTone.SUCCESS, "已识别${draft.transactionType.label}，请核对后保存"
                         )
                     )
                 }
@@ -185,16 +196,16 @@ internal class CaptureDraftViewModel private constructor(
         mutableState.update { it.copy(bannerState = RecognizeBannerState(tone, message)) }
     }
 
-    fun prepareManualOrEditedDraft(): PendingExpenseDraft? {
+    fun prepareManualOrEditedDraft(allowEmpty: Boolean = false): PendingExpenseDraft? {
         val state = uiState.value
         val amount = LedgerCalculator.evaluateToMinor(state.expression)
-        if (amount == null) {
+        if (amount == null && !(allowEmpty && state.expression.isBlank())) {
             eventChannel.trySend(CaptureFlowEvent.ShowMessage("请输入大于 0 的金额"))
             return null
         }
         val draft = PendingExpenseDraft(
             transactionType = state.transactionType,
-            amountMinor = amount,
+            amountMinor = amount ?: 0L,
             currency = state.currency,
             merchant = state.vlmMerchant,
             categoryPrimary = state.categoryPrimary,
@@ -219,10 +230,6 @@ internal class CaptureDraftViewModel private constructor(
             }
             state.withDraft(updated, expression)
         }
-    }
-
-    fun clearPendingDraft() {
-        mutableState.update { it.copy(pendingDraft = null) }
     }
 
     companion object {

@@ -1,14 +1,15 @@
 package com.solstice.ledger.feature.stats
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.activity.compose.BackHandler
+import com.solstice.ledger.core.design.LedgerSegments
+import com.solstice.ledger.core.design.LedgerTotal
+import com.solstice.ledger.core.design.SettingsButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -31,7 +32,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.solstice.ledger.core.design.MonthPickerSheet
 import com.solstice.ledger.core.design.theme.LedgerMotion
@@ -42,17 +42,7 @@ import com.solstice.ledger.core.model.TransactionType
 import java.time.LocalDate
 import java.time.YearMonth
 
-internal data class CategoryTarget(
-    val primary: String,
-    val currency: String,
-    val type: TransactionType,
-    val period: StatsPeriodType,
-    val month: YearMonth,
-    val week: LocalDate,
-    val year: Int
-)
-
-internal const val STATS_MOTION_MS = 230
+internal const val STATS_MOTION_MS = 190
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,81 +51,128 @@ internal fun StatsScreen(
     onSelectMonth: (YearMonth) -> Unit,
     expenses: List<Expense>,
     onExpenseClick: (Long) -> Unit,
-    modifier: Modifier = Modifier,
-    onCategoryClick: ((CategoryTarget) -> Unit)? = null,
-    onAddExpense: ((TransactionType) -> Unit)? = null,
-    category: CategoryTarget? = null,
-    onBack: (() -> Unit)? = null
+    onAddExpense: (TransactionType) -> Unit,
+    onOpenSettings: () -> Unit,
+    settingsBadge: Boolean,
+    modifier: Modifier = Modifier
 ) {
     val today = LocalDate.now()
-    var type by rememberSaveable { mutableStateOf(category?.type ?: TransactionType.EXPENSE) }
-    var period by rememberSaveable { mutableStateOf(category?.period ?: StatsPeriodType.MONTH) }
-    var currency by rememberSaveable { mutableStateOf(category?.currency ?: "CNY") }
+    var type by rememberSaveable { mutableStateOf(TransactionType.EXPENSE) }
+    var overviewPeriod by rememberSaveable { mutableStateOf(StatsPeriodType.MONTH) }
+    var currency by rememberSaveable { mutableStateOf("CNY") }
     var showPicker by remember { mutableStateOf(false) }
-    val selection = rememberSaveable(selectedMonth, saver = StatsPeriodSelection.saver(selectedMonth, today)) {
-        val initial = category?.takeIf { it.month == selectedMonth }
-        StatsPeriodSelection(selectedMonth, today, initial?.week, initial?.year)
+    val overview = rememberSaveable(selectedMonth, saver = StatsPeriodSelection.saver(selectedMonth, today)) {
+        StatsPeriodSelection(selectedMonth, today)
+    }
+    val overviewOffset = overview.offset(overviewPeriod, today)
+    val overviewSummary = remember(expenses, type, overviewPeriod, overviewOffset, currency, today) {
+        ExpenseAnalytics.compute(expenses, overviewPeriod, overviewOffset, currency, type, today)
+    }
+    val overviewList = rememberSaveable(type, overviewSummary.periodLabel, overviewSummary.currency,
+        saver = LazyListState.Saver) { LazyListState() }
+    val overviewPoint = rememberSaveable(type, overviewSummary.periodLabel, overviewSummary.currency) {
+        mutableStateOf<Int?>(null)
+    }
+
+    // 分类仅切换统计范围。保留总览的日期、曲线选择和滚动位置，不替换导航条目。
+    var focus by rememberSaveable { mutableStateOf<String?>(null) }
+    val category = focus
+    val onBack = { focus = null }
+    BackHandler(enabled = category != null) { onBack() }
+    val selection: StatsPeriodSelection
+    val period: StatsPeriodType
+    val changePeriod: (StatsPeriodType) -> Unit
+    val changeMonth: (YearMonth) -> Unit
+    val listState: LazyListState
+    val chartPoint: MutableState<Int?>
+    val summary: PeriodStatsSummary
+    if (category != null) {
+        var month by rememberSaveable { mutableStateOf(selectedMonth) }
+        var detailPeriod by rememberSaveable { mutableStateOf(overviewPeriod) }
+        val lockedCurrency = rememberSaveable { overviewSummary.currency }
+        selection = rememberSaveable(month, saver = StatsPeriodSelection.saver(month, today)) {
+            if (month == selectedMonth) StatsPeriodSelection(month, today, overview.weekStart, overview.year)
+            else StatsPeriodSelection(month, today)
+        }
+        period = detailPeriod
+        changePeriod = { detailPeriod = it }
+        changeMonth = { month = it }
+        val offset = selection.offset(period, today)
+        // 刚点入时只需重算已分组的该类账单，跨期再读取全部流水。
+        val source = if (period == overviewPeriod && offset == overviewOffset && lockedCurrency == overviewSummary.currency) {
+            overviewSummary.categories.firstOrNull { it.primary == category }?.expenses.orEmpty()
+        } else expenses
+        summary = remember(source, type, period, offset, lockedCurrency, today, category) {
+            ExpenseAnalytics.compute(source, period, offset, lockedCurrency, type, today, primary = category)
+        }
+        listState = rememberSaveable(summary.periodLabel, saver = LazyListState.Saver) { LazyListState() }
+        chartPoint = rememberSaveable(summary.periodLabel) { mutableStateOf<Int?>(null) }
+    } else {
+        selection = overview
+        period = overviewPeriod
+        changePeriod = { overviewPeriod = it }
+        changeMonth = onSelectMonth
+        summary = overviewSummary
+        listState = overviewList
+        chartPoint = overviewPoint
     }
     val offset = selection.offset(period, today)
-    fun select(value: Int) = selection.select(period, value, today, onSelectMonth)
-
-    val summary = remember(expenses, type, period, offset, currency, today, category) {
-        ExpenseAnalytics.compute(expenses, period, offset, currency, type, today, primary = category?.primary)
-    }
+    // 显式捕获当前日期状态与回调，避免局部函数引用在切换周期后仍调用旧月份的选择器。
+    val select: (Int) -> Unit = { value -> selection.select(period, value, today, changeMonth) }
     val key = summary.periodLabel
-    val listState = rememberSaveable(type, key, summary.currency, saver = LazyListState.Saver) { LazyListState() }
-    var secondary by rememberSaveable(key) { mutableStateOf<String?>(null) }
-    var byTime by rememberSaveable { mutableStateOf(false) }
-    var openBucket by remember(type, key, summary.currency) { mutableStateOf<Int?>(null) }
+    var secondary by rememberSaveable(category, key) { mutableStateOf<String?>(null) }
+    var byTime by rememberSaveable(category) { mutableStateOf(false) }
+    var openBucket by remember(category, type, key, summary.currency) { mutableStateOf<Int?>(null) }
     val detail = if (category != null) summary.categories.singleOrNull() else null
     val selected = secondary?.takeIf { sub -> detail?.secondaries?.any { it.secondary == sub } == true }
     val bills = remember(detail, selected, byTime) { detail?.bills(selected, byTime).orEmpty() }
 
     val scheme = MaterialTheme.colorScheme
     val accent = if (type == TransactionType.INCOME) LedgerSemanticColors.income() else scheme.primary
-    val tint = lerp(scheme.surfaceContainer, accent, 0.055f)
+    val tint = lerp(scheme.surfaceContainer, accent, .085f)
+    val overviewModifier = Modifier.fillMaxWidth()
+        .background(Brush.verticalGradient(listOf(tint, scheme.surfaceContainer)))
     Column(
-        modifier.fillMaxSize().background(scheme.surfaceContainer).windowInsetsPadding(WindowInsets.safeDrawing)
+        modifier.fillMaxSize().background(scheme.surfaceContainer)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
     ) {
         StatsHeader(
             summary, category, accent, tint, onBack,
-            onType = { type = it }, onCurrency = { currency = it }, onPeriod = { period = it },
-            onPick = { showPicker = true }, onSelect = ::select, offset = offset
+            onType = { type = it }, onCurrency = { currency = it }, onPeriod = changePeriod,
+            hasCurrencyMenu = overviewSummary.availableCurrencies.size > 1,
+            settingsBadge = settingsBadge, onOpenSettings = onOpenSettings,
+            onPick = { showPicker = true }, onSelect = select, offset = offset
         )
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxWidth().weight(1f),
+            modifier = Modifier.fillMaxWidth().weight(1f)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
             contentPadding = PaddingValues(bottom = 26.dp)
         ) {
             if (summary.expenseCount == 0) {
                 item(key = "empty") {
-                    val latest = remember(expenses, type, period, today) {
+                    val latest = remember(expenses, type, period, today, category) {
                         if (category == null) ExpenseAnalytics.latestPeriodOffset(expenses, period, type, today) else null
                     }
-                    EmptyPeriod(summary, category, latest, onBack, onAddExpense, ::select)
+                    EmptyPeriod(summary, category, latest, onBack, onAddExpense, select, overviewModifier)
                 }
             } else {
                 item(key = "trend") {
                     Column(
-                        Modifier.fillMaxWidth()
-                            .background(Brush.verticalGradient(listOf(tint, scheme.surfaceContainer)))
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        overviewModifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         StatsTotal(summary)
-                        Spacer(Modifier.height(12.dp))
-                        StatsLineChart(summary, accent) { openBucket = it }
+                        StatsLineChart(summary, accent, chartPoint) { openBucket = it }
                     }
                     HorizontalDivider(color = scheme.outlineVariant.copy(alpha = .45f))
                 }
                 if (category == null) {
                     item(key = "rankHeading") { RankingHeading(summary.categories.size) }
                     items(summary.categories, key = { "category:" + it.primary }) { stat ->
-                        CategoryRankRow(stat, summary, Modifier.animateItem()) {
-                            onCategoryClick?.invoke(
-                                CategoryTarget(stat.primary, summary.currency, type, period, selectedMonth, selection.weekStart, selection.year)
-                            )
-                        }
+                        CategoryRankRow(stat, summary, Modifier.animateItem(
+                            fadeInSpec = LedgerMotion.fadeSpec(), fadeOutSpec = LedgerMotion.fadeSpec(90)
+                        )) { focus = stat.primary }
                     }
                 } else if (detail != null) {
                     item(key = "billHeading") {
@@ -147,7 +184,10 @@ internal fun StatsScreen(
                     items(bills, key = { it.id }) { bill ->
                         BillRow(
                             bill, summary.totalMinor, accent,
-                            Modifier.animateItem(placementSpec = LedgerMotion.enterSpec(STATS_MOTION_MS))
+                            Modifier.animateItem(
+                                fadeInSpec = LedgerMotion.fadeSpec(), fadeOutSpec = LedgerMotion.fadeSpec(90),
+                                placementSpec = LedgerMotion.enterSpec(STATS_MOTION_MS)
+                            )
                         ) { onExpenseClick(bill.id) }
                     }
                 }
@@ -161,7 +201,7 @@ internal fun StatsScreen(
             StatsPeriodType.WEEK -> WeekPickerSheet(
                 selection.weekStart, today, { select(ExpenseAnalytics.weekOffsetForDate(it, today)) }, dismiss
             )
-            StatsPeriodType.MONTH -> MonthPickerSheet(selectedMonth, YearMonth.from(today), onSelectMonth, dismiss)
+            StatsPeriodType.MONTH -> MonthPickerSheet(selection.month, YearMonth.from(today), changeMonth, dismiss)
             StatsPeriodType.YEAR -> YearPickerSheet(selection.year, today.year, { select(it - today.year) }, dismiss)
         }
     }
@@ -181,10 +221,13 @@ internal fun StatsScreen(
 @Composable
 private fun StatsHeader(
     summary: PeriodStatsSummary,
-    category: CategoryTarget?,
+    category: String?,
     accent: Color,
     tint: Color,
-    onBack: (() -> Unit)?,
+    onBack: () -> Unit,
+    hasCurrencyMenu: Boolean,
+    settingsBadge: Boolean,
+    onOpenSettings: () -> Unit,
     onType: (TransactionType) -> Unit,
     onCurrency: (String) -> Unit,
     onPeriod: (StatsPeriodType) -> Unit,
@@ -194,28 +237,32 @@ private fun StatsHeader(
 ) {
     val scheme = MaterialTheme.colorScheme
     val period = summary.periodType
-    BoxWithConstraints(Modifier.fillMaxWidth().background(tint).padding(horizontal = 12.dp, vertical = 4.dp)) {
+    // 先铺满状态栏背景，仅让控件避开系统栏和屏幕挖孔。
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().background(tint)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+    ) {
         val scale = LocalDensity.current.fontScale
-        val showCurrency = category == null && summary.availableCurrencies.size > 1
-        val leadingWidth = if (category == null) 84.dp else 100.dp
-        val desiredWidth = (leadingWidth + 156.dp + if (showCurrency) 94.dp else 0.dp) * scale.coerceAtLeast(1f)
-        val compact = maxWidth < desiredWidth + if (offset != 0) 48.dp else 0.dp
+        val showCurrency = category == null && hasCurrencyMenu
+        val desiredWidth = (105.dp + 144.dp + if (hasCurrencyMenu) 94.dp else 0.dp) * scale.coerceAtLeast(1f)
+        val compact = maxWidth < desiredWidth + 48.dp
         val tabs: @Composable () -> Unit = {
-            StatsSegments(
+            LedgerSegments(
                 labels = StatsPeriodType.entries.map { it.label },
                 selected = period.ordinal,
                 accent = accent,
-                modifier = if (compact) Modifier.fillMaxWidth() else Modifier.width(156.dp * scale.coerceAtLeast(1f))
+                modifier = if (compact) Modifier.fillMaxWidth() else Modifier.width(144.dp * scale.coerceAtLeast(1f))
             ) { onPeriod(StatsPeriodType.entries[it]) }
         }
         Column(Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (category != null) {
-                    IconButton(onClick = { onBack?.invoke() }) {
+                    IconButton(onClick = { onBack() }) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回统计页")
                     }
                     Text(
-                        category.primary, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                        category, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold
                     )
                 } else {
@@ -234,45 +281,48 @@ private fun StatsHeader(
                         small = true
                     )
                 }
-                if (offset != 0) {
-                    IconButton(onClick = { onSelect(0) }) {
-                        Icon(Icons.Rounded.Today, "回到${period.currentLabel}", tint = accent)
-                    }
-                }
                 if (!compact) tabs()
+                SettingsButton(settingsBadge, onOpenSettings)
             }
             if (compact) tabs()
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // 两侧留出等宽触控区，日期始终居中。长周区间随系统字号自然换行。
-                IconButton(onClick = { onSelect(offset - 1) }) {
-                    Icon(Icons.Rounded.ChevronLeft, "上一${period.label}", tint = scheme.onSurfaceVariant)
-                }
-                val label = when (period) {
-                    StatsPeriodType.WEEK -> "选择周"
-                    StatsPeriodType.MONTH -> "选择月份"
-                    StatsPeriodType.YEAR -> "选择年份"
-                }
-                BoxWithConstraints(
-                    Modifier.weight(1f, fill = false).clip(RoundedCornerShape(16.dp))
-                        .clickable(role = Role.Button, onClickLabel = label, onClick = onPick)
-                        .heightIn(min = 48.dp).padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.Center
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = if (offset != 0) 48.dp else 0.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val style = MaterialTheme.typography.titleMedium
-                    val measure = rememberTextMeasurer()
-                    val wrap = period == StatsPeriodType.WEEK &&
-                        measure.measure(summary.periodLabel, style).size.width > constraints.maxWidth
-                    Text(
-                        if (wrap) summary.periodLabel.replace(" – ", " –\n") else summary.periodLabel,
-                        textAlign = TextAlign.Center, style = style
-                    )
+                    // 两侧留出等宽触控区，日期始终居中。长周区间随系统字号自然换行。
+                    IconButton(onClick = { onSelect(offset - 1) }) {
+                        Icon(Icons.Rounded.ChevronLeft, "上一${period.label}", tint = scheme.onSurfaceVariant)
+                    }
+                    val label = when (period) {
+                        StatsPeriodType.WEEK -> "选择周"
+                        StatsPeriodType.MONTH -> "选择月份"
+                        StatsPeriodType.YEAR -> "选择年份"
+                    }
+                    BoxWithConstraints(
+                        Modifier.weight(1f, fill = false).clip(RoundedCornerShape(16.dp))
+                            .clickable(role = Role.Button, onClickLabel = label, onClick = onPick)
+                            .heightIn(min = 48.dp).padding(horizontal = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val style = MaterialTheme.typography.titleMedium
+                        val measure = rememberTextMeasurer()
+                        val wrap = period == StatsPeriodType.WEEK &&
+                            measure.measure(summary.periodLabel, style).size.width > constraints.maxWidth
+                        Text(
+                            if (wrap) summary.periodLabel.replace(" – ", " –\n") else summary.periodLabel,
+                            textAlign = TextAlign.Center, style = style
+                        )
+                    }
+                    IconButton(onClick = { onSelect(offset + 1) }, enabled = offset < 0) {
+                        Icon(Icons.Rounded.ChevronRight, "下一${period.label}")
+                    }
                 }
-                IconButton(onClick = { onSelect(offset + 1) }, enabled = offset < 0) {
-                    Icon(Icons.Rounded.ChevronRight, "下一${period.label}")
+                if (offset != 0) {
+                    IconButton(onClick = { onSelect(0) }, modifier = Modifier.align(Alignment.CenterEnd)) {
+                        Icon(Icons.Rounded.Today, "回到${period.currentLabel}", tint = accent)
+                    }
                 }
             }
         }
@@ -306,59 +356,10 @@ private fun ChoiceMenu(label: String, choices: List<String>, onSelect: (Int) -> 
 }
 
 @Composable
-internal fun StatsSegments(
-    labels: List<String>,
-    selected: Int,
-    accent: Color,
-    modifier: Modifier,
-    onSelect: (Int) -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    val position by animateFloatAsState(
-        selected.toFloat(), LedgerMotion.enterSpec(STATS_MOTION_MS), label = "statsSelection"
-    )
-    BoxWithConstraints(modifier) {
-        val width = maxWidth / labels.size
-        Box(
-            Modifier.matchParentSize().padding(vertical = 5.dp)
-                .background(colors.onSurface.copy(alpha = .065f), RoundedCornerShape(16.dp))
-        )
-        Box(
-            Modifier.matchParentSize().padding(vertical = 8.dp)
-        ) {
-            Box(
-                Modifier.offset { IntOffset((width * position).roundToPx(), 0) }.width(width).fillMaxHeight().padding(horizontal = 3.dp)
-                    .background(colors.surfaceContainer, RoundedCornerShape(12.dp))
-            )
-        }
-        Row(Modifier.fillMaxWidth().selectableGroup()) {
-            labels.forEachIndexed { index, text ->
-                Text(
-                    text,
-                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
-                        .selectable(index == selected, role = Role.Tab) { onSelect(index) }
-                        .heightIn(min = 48.dp).padding(vertical = 10.dp)
-                        .wrapContentHeight(Alignment.CenterVertically),
-                    style = if (labels.size == 3) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge,
-                    fontWeight = if (selected == index) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (selected == index) accent else colors.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun StatsTotal(summary: PeriodStatsSummary) {
-    val amount = MoneyFormatters.formatAmount(summary.totalMinor, summary.currency)
     val average = MoneyFormatters.formatAmount(summary.trendAverageMinor, summary.currency)
     val unit = if (summary.periodType == StatsPeriodType.YEAR) "月均" else "日均"
-    Text(
-        amount, fontWeight = FontWeight.SemiBold,
-        style = if (amount.length < 12) MaterialTheme.typography.displayMedium else MaterialTheme.typography.headlineMedium,
-        textAlign = TextAlign.Center
-    )
+    LedgerTotal(summary.totalMinor, summary.currency, centered = true)
     Text(
         "$unit $average   ·   ${summary.expenseCount} 笔",
         modifier = Modifier.padding(top = 4.dp),
@@ -371,15 +372,16 @@ private fun StatsTotal(summary: PeriodStatsSummary) {
 @Composable
 private fun EmptyPeriod(
     summary: PeriodStatsSummary,
-    category: CategoryTarget?,
+    category: String?,
     latest: Int?,
-    onBack: (() -> Unit)?,
-    onAddExpense: ((TransactionType) -> Unit)?,
-    onSelect: (Int) -> Unit
+    onBack: () -> Unit,
+    onAddExpense: (TransactionType) -> Unit,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier
 ) {
-    val name = category?.primary.orEmpty() + summary.transactionType.label
+    val name = category.orEmpty() + summary.transactionType.label
     Column(
-        Modifier.fillMaxWidth().padding(32.dp),
+        modifier.padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -389,9 +391,9 @@ private fun EmptyPeriod(
         )
         Text("该${summary.periodType.label}暂无$name", style = MaterialTheme.typography.titleMedium)
         when {
-            category != null -> TextButton(onClick = { onBack?.invoke() }) { Text("返回统计页") }
+            category != null -> TextButton(onClick = { onBack() }) { Text("返回统计页") }
             latest != null -> FilledTonalButton(onClick = { onSelect(latest) }) { Text("查看最近一期") }
-            else -> FilledTonalButton(onClick = { onAddExpense?.invoke(summary.transactionType) }) { Text("记一笔$name") }
+            else -> FilledTonalButton(onClick = { onAddExpense(summary.transactionType) }) { Text("记一笔$name") }
         }
     }
 }

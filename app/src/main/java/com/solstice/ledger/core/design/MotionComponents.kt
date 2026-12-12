@@ -52,7 +52,7 @@ fun AnimatedMoneyText(
         }
     }
     Text(
-        text = prefix + format(anim.value.roundToLong()),
+        text = prefix + format(if (anim.isRunning) anim.value.roundToLong() else amountMinor),
         style = style,
         color = color,
         maxLines = 1,

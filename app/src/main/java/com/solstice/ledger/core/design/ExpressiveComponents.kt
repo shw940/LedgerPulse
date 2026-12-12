@@ -39,7 +39,6 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LocalBar
 import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.LocalFlorist
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MedicalServices
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pets
@@ -86,7 +85,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.solstice.ledger.core.design.theme.LedgerSemanticColors
-import com.solstice.ledger.core.model.LedgerTimeFormatters
 import com.solstice.ledger.core.model.MoneyFormatters
 import com.solstice.ledger.core.model.TransactionType
 import java.time.Instant
@@ -150,7 +148,7 @@ fun categoryIcon(
 
 /**
  * 为每个一级分类提供低饱和 MD3 柔和容器色与图标前景色（自动适配浅色/深色主题），
- * 用于记一笔宫格、容器形变浮卡、账单列表图标与详情页分类选择器，保持全应用视觉统一。
+ * 用于常用分类、账单列表图标与详情页分类选择器，保持全应用视觉统一。
  */
 @Composable
 fun categoryAccentColors(
@@ -266,61 +264,23 @@ fun MultiEvidenceBadge(count: Int, modifier: Modifier = Modifier) {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DateTimePickerRow(
-    epochMillis: Long,
-    onEpochMillisChange: (Long) -> Unit,
-    locked: Boolean = false
-) {
+internal fun EntryDateButton(epochMillis: Long, onEpochMillisChange: (Long) -> Unit) {
     var showDatePicker by remember { mutableStateOf(false) }
     var pendingDate by remember { mutableStateOf<LocalDate?>(null) }
-
     val zone = ZoneId.systemDefault()
     val currentZdt = remember(epochMillis) { Instant.ofEpochMilli(epochMillis).atZone(zone) }
-
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clickable { showDatePicker = true }
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.Schedule,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "消费时间",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (locked) {
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = "已锁定",
-                        modifier = Modifier.size(13.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-            Text(
-                text = LedgerTimeFormatters.formatDateTime(epochMillis),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
+    val date = currentZdt.toLocalDate()
+    val today = LocalDate.now()
+    val label = when {
+        date == today -> "今天"
+        date == today.minusDays(1) -> "昨天"
+        date.year == today.year -> "${date.monthValue}月${date.dayOfMonth}日"
+        else -> date.toString()
+    }
+    TextButton(onClick = { showDatePicker = true }) {
+        Icon(Icons.Rounded.Schedule, "选择日期和时间", Modifier.size(17.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(label)
     }
 
     if (showDatePicker) {

@@ -55,21 +55,4 @@ object LedgerMotion {
         dampingRatio = 0.85f,
         stiffness = Spring.StiffnessMediumLow
     )
-
-    /** 记一笔二级分类浮卡形变：展开 / 收起 */
-    val morphOpen: FiniteAnimationSpec<Float> = spring(
-        dampingRatio = 0.76f,
-        stiffness = 420f
-    )
-    val morphClose: FiniteAnimationSpec<Float> = spring(
-        dampingRatio = 0.92f,
-        stiffness = 560f
-    )
-
-    /** 列表错峰入场：单项弹簧 + 每项间隔 */
-    val staggerItem: FiniteAnimationSpec<Float> = spring(
-        dampingRatio = 0.72f,
-        stiffness = Spring.StiffnessMedium
-    )
-    const val STAGGER_STEP_MS = 16
 }

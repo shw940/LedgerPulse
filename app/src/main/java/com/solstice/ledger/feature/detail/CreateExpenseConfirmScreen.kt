@@ -42,7 +42,7 @@ import kotlinx.coroutines.launch
 import com.solstice.ledger.core.model.PendingExpenseDraft
 
 /**
- * 新建记账第 2 步「草稿确认页」（手动记账与识图记账统一入口）：
+ * 快记补充信息与识图确认页：
  * - 复用详情页完全一致的收据头与 3 组精简档案；
  * - 所有字段改动仅更新内存草稿，不提前写库；点左上角返回零脏数据；
  * - 点击底部「保存记录」后才真正写入数据库并回流首页。
@@ -91,7 +91,7 @@ fun CreateExpenseConfirmScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("确认账单") },
+                title = { Text(if (pendingDraft?.fromScreenshot == true) "确认账单" else "补充信息") },
                 navigationIcon = {
                     IconButton(onClick = onBack, enabled = !isSaving) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")

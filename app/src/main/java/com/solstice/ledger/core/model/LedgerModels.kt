@@ -312,6 +312,7 @@ data class AiSettings(
     /** 外观配色方案 */
     val themePalette: AppThemePalette = AppThemePalette.FINANCE_BLUE,
     /** 用户自定义支付方式（如具体银行卡/信用卡名） */
+    val pinnedCategories: List<String> = emptyList(),
     val customPaymentMethods: List<String> = emptyList(),
     /** 首次启动引导是否已完成（完成或跳过后不再出现） */
     val onboardingCompleted: Boolean = false,

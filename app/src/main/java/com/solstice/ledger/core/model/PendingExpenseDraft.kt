@@ -2,10 +2,7 @@ package com.solstice.ledger.core.model
 
 import androidx.compose.runtime.Immutable
 
-/**
- * 「记一笔（第 1 步）→ 新建确认页（第 2 步）」之间流转的内存草稿模型（未写入数据库）。
- * 手动记账与识图记账统一通过本草稿进入确认页，点击「保存记录」后才真正落库。
- */
+/** 快记与补充信息共用的内存草稿。识图结果必须在确认页保存。 */
 @Immutable
 data class PendingExpenseDraft(
     val transactionType: TransactionType,

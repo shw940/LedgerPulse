@@ -1,12 +1,23 @@
 package com.solstice.ledger.navigation
 
-import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.ui.graphics.Color
+import com.solstice.ledger.core.model.PendingExpenseDraft
+import com.solstice.ledger.feature.entry.QuickEntrySheet
+import com.solstice.ledger.feature.entry.quickCategories
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,9 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Insights
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -59,7 +67,6 @@ import com.solstice.ledger.core.model.TransactionType
 import com.solstice.ledger.core.store.SettingsRepository
 import com.solstice.ledger.feature.detail.CreateExpenseConfirmScreen
 import com.solstice.ledger.feature.detail.ExpenseDetailScreen
-import com.solstice.ledger.feature.entry.AddExpenseScreen
 import com.solstice.ledger.feature.entry.CaptureDraftViewModel
 import com.solstice.ledger.feature.home.HomeScreen
 import com.solstice.ledger.feature.home.RecordedExpenseEvent
@@ -74,8 +81,6 @@ import com.solstice.ledger.feature.settings.MonitoredAppsSettingsScreen
 import com.solstice.ledger.feature.settings.RuntimeLogsScreen
 import com.solstice.ledger.feature.settings.SettingsHomeScreen
 import com.solstice.ledger.feature.stats.StatsScreen
-import com.solstice.ledger.feature.stats.CategoryTarget
-import com.solstice.ledger.feature.stats.StatsPeriodType
 import com.solstice.ledger.feature.update.AppUpdateInstaller
 import com.solstice.ledger.feature.update.AppUpdateManager
 import com.solstice.ledger.feature.update.AppUpdateSheet
@@ -84,19 +89,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.time.LocalDate
-import java.time.YearMonth
 
 private object Routes {
     const val ONBOARDING = "onboarding"
     const val HOME = "home"
     const val STATS = "stats"
-    const val CATEGORY = "category/{primary}/{currency}/{type}/{period}/{month}/{week}/{year}"
-
-    fun category(target: CategoryTarget) = with(target) {
-        "category/${Uri.encode(primary)}/${Uri.encode(currency)}/${type.name}/${period.name}/$month/$week/$year"
-    }
-
     const val SETTINGS = "settings"
     const val SETTINGS_AUTO_CAPTURE = "settings/auto_capture"
     const val SETTINGS_MONITORED_APPS = "settings/monitored_apps"
@@ -107,14 +104,12 @@ private object Routes {
     const val SETTINGS_LOGS = "settings/logs"
     const val SEARCH = "search"
     const val DETAIL = "detail/{expenseId}"
-    const val ADD = "add?autoPick={autoPick}&type={type}"
     const val CREATE_CONFIRM = "create_confirm"
 
-    val TOP_LEVEL = setOf(HOME, STATS, SETTINGS)
+    val TOP_LEVEL = setOf(HOME, STATS)
 
     fun detail(expenseId: Long) = "detail/$expenseId"
-    fun add(autoPick: Boolean = false, type: TransactionType = TransactionType.EXPENSE) =
-        "add?autoPick=$autoPick&type=${type.name}"
+
 }
 
 @Composable
@@ -136,6 +131,11 @@ internal fun LedgerAppRoot(
     val deepLinkExpenseId by shellViewModel.deepLinkExpenseId.collectAsStateWithLifecycle()
     val openScreenshotCapture by shellViewModel.openScreenshotCapture.collectAsStateWithLifecycle()
     val openUpdateFromNotification by shellViewModel.openUpdateFromNotification.collectAsStateWithLifecycle()
+    val capture: CaptureDraftViewModel = viewModel(
+        factory = CaptureDraftViewModel.factory(context.applicationContext, app.expenseAiAssist::extractFromScreenshots)
+    )
+    var entryOpen by rememberSaveable { mutableStateOf(false) }
+    var launchPicker by rememberSaveable { mutableStateOf(false) }
     val customOptions = remember(app.settingsRepository) { CustomOptionCallbacks(app.settingsRepository) }
 
 
@@ -171,22 +171,23 @@ internal fun LedgerAppRoot(
         }
     }
 
-    LaunchedEffect(navReady, sharedImageUris, currentRoute) {
-        if (navReady && sharedImageUris.isNotEmpty() && currentRoute != Routes.ADD) {
-            navController.navigate(Routes.add(autoPick = false)) {
-                popUpTo(Routes.HOME) { inclusive = false }
-                launchSingleTop = true
-            }
-        }
+    val expenses = loadedExpenses.orEmpty()
+    fun openEntry(type: TransactionType, pick: Boolean = false) {
+        capture.start(type, quickCategories(type, expenses, settings.pinnedCategories).first())
+        launchPicker = pick
+        entryOpen = true
     }
-    LaunchedEffect(navReady, openScreenshotCapture) {
-        if (navReady && openScreenshotCapture) {
+
+    LaunchedEffect(navReady, sharedImageUris, openScreenshotCapture) {
+        if (navReady && (sharedImageUris.isNotEmpty() || openScreenshotCapture)) {
+            if (currentRoute !in Routes.TOP_LEVEL) navController.popBackStack(Routes.HOME, false)
+            openEntry(TransactionType.EXPENSE, pick = sharedImageUris.isEmpty())
             shellViewModel.setOpenScreenshotCapture(false)
-            navController.navigate(Routes.add(autoPick = true)) { launchSingleTop = true }
         }
     }
     LaunchedEffect(navReady, deepLinkExpenseId) {
         if (navReady && deepLinkExpenseId != null) {
+            entryOpen = false
             val targetId = deepLinkExpenseId!!
             shellViewModel.setDeepLinkExpenseId(null)
             navController.navigate(Routes.detail(targetId)) { launchSingleTop = true }
@@ -224,9 +225,59 @@ internal fun LedgerAppRoot(
     }
 
     val isTopLevelRoute = currentRoute in Routes.TOP_LEVEL
-    val expenses = loadedExpenses.orEmpty()
+    val settingsBadge = badgeRelease != null || updateState is AppUpdateUiState.Downloading ||
+        updateState is AppUpdateUiState.ReadyToInstall ||
+        (settings.listenerEnabled && (!permissionStatus.isCoreReady || settings.monitoredPackages.isEmpty()))
+    val openSettings: () -> Unit = {
+        navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
+    }
+    suspend fun saveDraft(finalDraft: PendingExpenseDraft) {
+        val newId = if (finalDraft.fromScreenshot) {
+            app.pipeline.commitScreenshotExpense(
+                transactionType = finalDraft.transactionType,
+                amountMinor = finalDraft.amountMinor,
+                currency = finalDraft.currency,
+                merchant = finalDraft.merchant,
+                categoryPrimary = finalDraft.categoryPrimary,
+                categorySecondary = finalDraft.categorySecondary,
+                itemSummary = finalDraft.itemSummary,
+                fundingAccount = finalDraft.fundingAccount,
+                note = finalDraft.note,
+                occurredAt = finalDraft.occurredAt,
+                recognizerTag = finalDraft.recognizerTag.ifBlank { "VLM" }
+            )
+        } else {
+            app.pipeline.createManualExpense(
+                transactionType = finalDraft.transactionType,
+                amountMinor = finalDraft.amountMinor,
+                currency = finalDraft.currency,
+                merchant = finalDraft.merchant,
+                categoryPrimary = finalDraft.categoryPrimary,
+                categorySecondary = finalDraft.categorySecondary,
+                itemSummary = finalDraft.itemSummary,
+                fundingAccount = finalDraft.fundingAccount,
+                note = finalDraft.note,
+                occurredAt = finalDraft.occurredAt
+            )
+        }
+        shellViewModel.emitRecorded(
+            RecordedExpenseEvent(
+                expenseId = newId,
+                amountText = MoneyFormatters.formatSignedAmount(
+                    finalDraft.amountMinor,
+                    finalDraft.currency,
+                    finalDraft.transactionType
+                ),
+                occurredAt = finalDraft.occurredAt
+            )
+        )
+        entryOpen = false
+        if (navController.currentDestination?.route != Routes.HOME) {
+            navController.popBackStack(Routes.HOME, inclusive = false)
+        }
+    }
 
-    // 顶层三页各自拥有原生 MD3 TopAppBar 消费状态栏，此处固定底部导航栏占位边距，切页零跳动
+    // 两个主页面预留相同的底栏高度，分类筛选期间底栏保持不动。
     val topLevelModifier = Modifier
         .fillMaxSize()
         .navigationBarsPadding()
@@ -324,15 +375,11 @@ internal fun LedgerAppRoot(
                             isLoading = expensesOrNull == null,
                             pendingEvidences = pendingEvidences,
                             failedItems = failedItems,
-                            hasListenerPermission = permissionStatus.notificationListenerGranted,
-                            hasMonitoredApps = !settings.listenerEnabled || settings.monitoredPackages.isNotEmpty(),
+                            onOpenSettings = openSettings,
+                            settingsBadge = settingsBadge,
                             monthlyBudgetMinor = settings.monthlyBudgetMinor,
                             onExpenseClick = { id -> navController.navigate(Routes.detail(id)) },
                             onOpenSearch = { navController.navigate(Routes.SEARCH) { launchSingleTop = true } },
-                            onOpenListenerPermission = { showPermissionSheet = true },
-                            onOpenMonitoredApps = {
-                                navController.navigate(Routes.SETTINGS_MONITORED_APPS) { launchSingleTop = true }
-                            },
                             onReadSources = { id ->
                                 app.store.getEvidencesForExpense(id).map { it.sourceAppName.ifBlank { it.sourceType.label } }.distinct()
                             },
@@ -351,7 +398,6 @@ internal fun LedgerAppRoot(
                             onDeleteFailed = { failedId ->
                                 app.store.deleteFailedNotification(failedId)
                             },
-                            onAddExpense = { navController.navigate(Routes.add()) },
                             onUpdateMonthlyBudget = { newBudget ->
                                 app.settingsRepository.update { it.copy(monthlyBudgetMinor = newBudget) }
                             },
@@ -367,35 +413,11 @@ internal fun LedgerAppRoot(
                             selectedMonth = selectedMonth,
                             onSelectMonth = shellViewModel::selectMonth,
                             expenses = expenses,
-                            onCategoryClick = { navController.navigate(Routes.category(it)) },
+                            onOpenSettings = openSettings,
+                            settingsBadge = settingsBadge,
                             onExpenseClick = { id -> navController.navigate(Routes.detail(id)) },
-                            onAddExpense = { type -> navController.navigate(Routes.add(type = type)) },
+                            onAddExpense = { type -> openEntry(type) },
                             modifier = topLevelModifier
-                        )
-                    }
-
-                    composable(Routes.CATEGORY) { entry ->
-                        val target = remember(entry) {
-                            val args = requireNotNull(entry.arguments)
-                            CategoryTarget(
-                                primary = requireNotNull(args.getString("primary")),
-                                currency = requireNotNull(args.getString("currency")),
-                                type = TransactionType.fromName(args.getString("type")),
-                                period = StatsPeriodType.valueOf(requireNotNull(args.getString("period"))),
-                                month = YearMonth.parse(args.getString("month")),
-                                week = LocalDate.parse(args.getString("week")),
-                                year = requireNotNull(args.getString("year")).toInt()
-                            )
-                        }
-                        // 分类详情的月份只属于当前导航条目，不回写明细页。
-                        var month by rememberSaveable { mutableStateOf(target.month) }
-                        StatsScreen(
-                            selectedMonth = month,
-                            onSelectMonth = { month = it },
-                            expenses = expenses,
-                            category = target,
-                            onBack = { navController.popBackStack() },
-                            onExpenseClick = { id -> navController.navigate(Routes.detail(id)) }
                         )
                     }
 
@@ -433,7 +455,7 @@ internal fun LedgerAppRoot(
                             onOpenAbout = {
                                 navController.navigate(Routes.SETTINGS_ABOUT) { launchSingleTop = true }
                             },
-                            modifier = topLevelModifier
+                            onBack = { popBackFrom(Routes.SETTINGS) }
                         )
                     }
 
@@ -577,121 +599,52 @@ internal fun LedgerAppRoot(
                         )
                     }
 
-                    composable(
-                        route = Routes.ADD,
-                        arguments = listOf(
-                            navArgument("autoPick") {
-                                type = NavType.BoolType
-                                defaultValue = false
-                            },
-                            navArgument("type") {
-                                type = NavType.StringType
-                                defaultValue = TransactionType.EXPENSE.name
-                            }
-                        )
-                    ) { entry ->
-                        val autoPick = entry.arguments?.getBoolean("autoPick") ?: false
-                        val captureViewModel: CaptureDraftViewModel = viewModel(
-                            viewModelStoreOwner = entry,
-                            factory = CaptureDraftViewModel.factory(
-                                context.applicationContext,
-                                app.expenseAiAssist::extractFromScreenshots,
-                                initialType = TransactionType.fromName(entry.arguments?.getString("type"))
-                            )
-                        )
-                        AddExpenseScreen(
-                            viewModel = captureViewModel,
-                            autoLaunchPicker = autoPick,
-                            sharedImageUris = sharedImageUris,
-                            onClearSharedImages = shellViewModel::clearSharedImageUris,
-                            onBack = { navController.popBackStack() },
-                            onNavigateToConfirm = {
-                                navController.navigate(Routes.CREATE_CONFIRM) {
-                                    launchSingleTop = true
-                                }
-                            }
-                        )
-                    }
-
-                    composable(Routes.CREATE_CONFIRM) { entry ->
-                        val addEntry = remember(entry) {
-                            runCatching { navController.getBackStackEntry(Routes.ADD) }.getOrNull()
-                        }
-                        if (addEntry == null) {
-                            LaunchedEffect(entry) {
-                                if (navController.currentBackStackEntry == entry) navController.popBackStack()
-                            }
-                            return@composable
-                        }
-                        val captureViewModel: CaptureDraftViewModel = viewModel(
-                            viewModelStoreOwner = addEntry,
-                            factory = CaptureDraftViewModel.factory(context.applicationContext, app.expenseAiAssist::extractFromScreenshots)
-                        )
-                        val captureState by captureViewModel.uiState.collectAsStateWithLifecycle()
+                    composable(Routes.CREATE_CONFIRM) {
+                        val state by capture.uiState.collectAsStateWithLifecycle()
                         CreateExpenseConfirmScreen(
-                            pendingDraft = captureState.pendingDraft,
+                            pendingDraft = state.pendingDraft,
                             customPaymentMethods = settings.customPaymentMethods,
                             onAddCustomPaymentMethod = customOptions::addPaymentMethod,
                             onRemoveCustomPaymentMethod = customOptions::removePaymentMethod,
-                            onDraftChange = captureViewModel::updatePendingDraft,
-                            onBack = { navController.popBackStack() },
-                            onCommitDraft = { finalDraft ->
-                                val newId = if (finalDraft.fromScreenshot) {
-                                    app.pipeline.commitScreenshotExpense(
-                                        transactionType = finalDraft.transactionType,
-                                        amountMinor = finalDraft.amountMinor,
-                                        currency = finalDraft.currency,
-                                        merchant = finalDraft.merchant,
-                                        categoryPrimary = finalDraft.categoryPrimary,
-                                        categorySecondary = finalDraft.categorySecondary,
-                                        itemSummary = finalDraft.itemSummary,
-                                        fundingAccount = finalDraft.fundingAccount,
-                                        note = finalDraft.note,
-                                        occurredAt = finalDraft.occurredAt,
-                                        recognizerTag = finalDraft.recognizerTag.ifBlank { "VLM" }
-                                    )
-                                } else {
-                                    app.pipeline.createManualExpense(
-                                        transactionType = finalDraft.transactionType,
-                                        amountMinor = finalDraft.amountMinor,
-                                        currency = finalDraft.currency,
-                                        merchant = finalDraft.merchant,
-                                        categoryPrimary = finalDraft.categoryPrimary,
-                                        categorySecondary = finalDraft.categorySecondary,
-                                        itemSummary = finalDraft.itemSummary,
-                                        fundingAccount = finalDraft.fundingAccount,
-                                        note = finalDraft.note,
-                                        occurredAt = finalDraft.occurredAt
-                                    )
-                                }
-                                shellViewModel.emitRecorded(
-                                    RecordedExpenseEvent(
-                                        expenseId = newId,
-                                        amountText = MoneyFormatters.formatSignedAmount(
-                                            finalDraft.amountMinor,
-                                            finalDraft.currency,
-                                            finalDraft.transactionType
-                                        ),
-                                        occurredAt = finalDraft.occurredAt
-                                    )
-                                )
-                                if (!navController.popBackStack(Routes.HOME, inclusive = false)) {
-                                    navController.navigate(Routes.HOME) { launchSingleTop = true }
-                                }
-                            }
+                            onDraftChange = capture::updatePendingDraft,
+                            onBack = { popBackFrom(Routes.CREATE_CONFIRM) },
+                            onCommitDraft = ::saveDraft
                         )
                     }
                 }
 
-                // 顶层 3-Tab 底部导航栏（独立覆盖层，显隐不引起内容区重排跳动）
+                if (entryOpen && isTopLevelRoute) {
+                    QuickEntrySheet(
+                        viewModel = capture,
+                        expenses = expenses,
+                        pinned = settings.pinnedCategories,
+                        onUpdatePins = { pins -> app.settingsRepository.update { it.copy(pinnedCategories = pins) } },
+                        autoLaunchPicker = launchPicker,
+                        sharedImageUris = sharedImageUris,
+                        onClearSharedImages = shellViewModel::clearSharedImageUris,
+                        onDismiss = {
+                            entryOpen = false
+                            capture.start(TransactionType.EXPENSE)
+                        },
+                        onDetails = { navController.navigate(Routes.CREATE_CONFIRM) { launchSingleTop = true } },
+                        onSave = ::saveDraft
+                    )
+                }
+
                 AnimatedVisibility(
                     visible = isTopLevelRoute,
                     enter = fadeIn(LedgerMotion.fadeSpec(LedgerMotion.MEDIUM)),
                     exit = fadeOut(LedgerMotion.fadeSpec()),
                     modifier = Modifier.align(Alignment.BottomCenter)
                 ) {
-                    NavigationBar {
+                    val colors = MaterialTheme.colorScheme
+                    val tabColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = colors.primary, selectedTextColor = colors.primary,
+                        indicatorColor = Color.Transparent
+                    )
+                    NavigationBar(containerColor = colors.surfaceContainer, tonalElevation = 0.dp) {
                         NavigationBarItem(
+                            colors = tabColors,
                             selected = currentRoute == Routes.HOME,
                             onClick = {
                                 if (navController.currentDestination?.route != Routes.HOME) {
@@ -699,46 +652,33 @@ internal fun LedgerAppRoot(
                                     navController.popBackStack(Routes.HOME, inclusive = false, saveState = true)
                                 }
                             },
-                            icon = { Icon(Icons.AutoMirrored.Rounded.ReceiptLong, contentDescription = "明细") },
+                            icon = { Icon(Icons.AutoMirrored.Rounded.ReceiptLong, contentDescription = null) },
                             label = { Text("明细") }
                         )
+                        Button(
+                            onClick = { openEntry(TransactionType.EXPENSE) },
+                            modifier = Modifier.height(48.dp),
+                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 3.dp),
+                            contentPadding = PaddingValues(horizontal = 22.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, null, Modifier.size(20.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("记一笔", style = MaterialTheme.typography.titleSmall)
+                        }
                         NavigationBarItem(
+                            colors = tabColors,
                             selected = currentRoute == Routes.STATS,
                             onClick = {
-                                navController.navigate(Routes.STATS) {
+                                if (currentRoute != Routes.STATS) navController.navigate(Routes.STATS) {
                                     popUpTo(Routes.HOME) { saveState = true }
                                     launchSingleTop = true
                                     restoreState = true
                                 }
                             },
-                            icon = { Icon(Icons.Rounded.Insights, contentDescription = "统计") },
+                            icon = { Icon(Icons.Rounded.Insights, contentDescription = null) },
                             label = { Text("统计") }
                         )
-                        val showSettingsUpdateBadge = badgeRelease != null ||
-                            updateState is AppUpdateUiState.Downloading ||
-                            updateState is AppUpdateUiState.ReadyToInstall
-                        NavigationBarItem(
-                            selected = currentRoute == Routes.SETTINGS,
-                            onClick = {
-                                navController.navigate(Routes.SETTINGS) {
-                                    popUpTo(Routes.HOME) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            icon = {
-                                BadgedBox(
-                                    badge = {
-                                        if (showSettingsUpdateBadge) {
-                                            Badge()
-                                        }
-                                    }
-                                ) {
-                                    Icon(Icons.Rounded.Tune, contentDescription = "设置")
-                                }
-                            },
-                            label = { Text("设置") }
-                        )
+
                     }
                 }
             }

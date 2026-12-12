@@ -11,7 +11,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,14 +48,12 @@ internal fun trendValue(heights: List<Float>, position: Float): Float {
 }
 
 @Composable
-internal fun StatsLineChart(summary: PeriodStatsSummary, accent: Color, onOpen: (Int) -> Unit) {
+internal fun StatsLineChart(summary: PeriodStatsSummary, accent: Color, point: MutableState<Int?>, onOpen: (Int) -> Unit) {
     val buckets = summary.trendBuckets
     if (buckets.isEmpty()) return
     val last = buckets.lastIndex
     val peak = buckets.indices.maxBy { buckets[it].amountMinor }
-    var selection by rememberSaveable(summary.periodLabel, summary.transactionType, summary.currency) {
-        mutableStateOf<Int?>(null)
-    }
+    var selection by point
     val selected = selection?.coerceIn(0, last) ?: peak
     val bucket = buckets[selected]
     val amount = MoneyFormatters.formatAmount(bucket.amountMinor, summary.currency)
@@ -110,7 +107,7 @@ internal fun StatsLineChart(summary: PeriodStatsSummary, accent: Color, onOpen: 
     }
 
     Canvas(
-        Modifier.fillMaxWidth().height(116.dp)
+        Modifier.fillMaxWidth().height(102.dp)
             .semantics {
                 contentDescription = "${summary.periodLabel}${summary.transactionType.label}趋势"
                 stateDescription = label
@@ -121,14 +118,14 @@ internal fun StatsLineChart(summary: PeriodStatsSummary, accent: Color, onOpen: 
                 }
                 if (bucket.expenses.isNotEmpty()) onClick("查看该时段账单") { onOpen(selected); true }
             }
-            .pointerInput(buckets) {
+            .pointerInput(buckets, point) {
                 detectTapGestures { position ->
                     val index = trendIndex(position.x, size.width.toFloat(), plotInset.toPx(), last)
                     if (index == currentIndex && buckets[index].expenses.isNotEmpty()) open(index)
                     else selection = index
                 }
             }
-            .pointerInput(buckets) {
+            .pointerInput(buckets, point) {
                 detectHorizontalDragGestures(
                     onDragStart = { selection = trendIndex(it.x, size.width.toFloat(), plotInset.toPx(), last) }
                 ) { change, _ ->

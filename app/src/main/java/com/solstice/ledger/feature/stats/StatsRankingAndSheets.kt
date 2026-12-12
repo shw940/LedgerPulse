@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.solstice.ledger.core.design.CategoryIconBadge
+import com.solstice.ledger.core.design.LedgerSegments
 import com.solstice.ledger.core.design.ExpenseRowTimeFormat
 import com.solstice.ledger.core.design.categoryAccentColors
 import com.solstice.ledger.core.design.expenseRowSubtitle
@@ -73,7 +74,7 @@ internal fun BillRow(
 ) {
     RankRow(
         title = expenseRowTitle(expense),
-        amount = MoneyFormatters.formatAmount(expense.amountMinor, expense.currency),
+        amount = MoneyFormatters.formatSignedAmount(expense.amountMinor, expense.currency, expense.transactionType),
         primary = expense.primaryName, secondary = expense.categorySecondary, type = expense.transactionType,
         share = ExpenseAnalytics.share(expense.amountMinor, total), accent = accent, modifier = modifier,
         subtitle = expenseRowSubtitle(expense, ExpenseRowTimeFormat.CHINESE_DATE_TIME) +
@@ -127,7 +128,7 @@ private fun RankRow(
                     if (stacked) Box(Modifier.align(Alignment.End)) { value() }
                 }
             }
-            Box(
+            if (subtitle == null) Box(
                 Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
                     .background(colors.onSurface.copy(alpha = .08f))
             ) {
@@ -163,7 +164,7 @@ internal fun BillControls(
                 "${type.label}明细", Modifier.align(Alignment.CenterVertically),
                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold
             )
-            StatsSegments(
+            LedgerSegments(
                 listOf("按金额", "按时间"), if (byTime) 1 else 0, accent,
                 Modifier.width(132.dp * LocalDensity.current.fontScale.coerceAtLeast(1f))
             ) { onSort(it == 1) }

@@ -218,6 +218,7 @@ fun SettingsHomeScreen(
     onOpenMemory: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenAbout: () -> Unit,
+    onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -264,7 +265,7 @@ fun SettingsHomeScreen(
         else -> "已开启 · ${settings.monitoredPackages.size} 个应用"
     }
 
-    SettingsPageScaffold(title = "设置", onBack = null, modifier = modifier, itemSpacing = 0.dp) {
+    SettingsPageScaffold(title = "设置", onBack = onBack, modifier = modifier, itemSpacing = 0.dp) {
         item(key = "permission_banner") {
             AnimatedVisibility(
                 visible = bannerKind != null,
@@ -297,6 +298,8 @@ fun SettingsHomeScreen(
         }
 
         item(key = "group_capture") {
+            Text("记账与识别", Modifier.padding(start = 8.dp, top = 6.dp, bottom = 8.dp),
+                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             SettingsGroup {
                 SettingsEntry(
                     icon = Icons.Rounded.NotificationsActive,
@@ -324,6 +327,8 @@ fun SettingsHomeScreen(
 
         item(key = "group_app") {
             Spacer(Modifier.height(16.dp))
+            Text("应用", Modifier.padding(start = 8.dp, top = 6.dp, bottom = 8.dp),
+                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             SettingsGroup {
                 SettingsEntry(
                     icon = Icons.Rounded.Palette,
