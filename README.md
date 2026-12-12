@@ -92,6 +92,30 @@
 
 请选用可信的模型服务。在「设置 → 记账记忆」可查看或清除偏好。旧账单的摘要和支付信息不参与搜索，支付信息仍可用于查重。
 
+## 自动构建与发布
+
+[Android 工作流](https://github.com/shw940/LedgerPulse/actions/workflows/android.yml) 在分支推送和拉取请求时运行单元测试、Lint 并编译 Android 测试包。普通检查不使用签名密钥。
+
+| 触发方式 | 结果 |
+| --- | --- |
+| 在 `main` 选择 **Run workflow** | 构建和签名。带 `-signed` 后缀的产物保留 7 天，不发布 Release |
+| 推送新标签，如 `v1.6.1-beta.1` | 发布 GitHub 预发行版，保留当前正式版 |
+| 推送新标签，如 `v1.6.1` | 发布 GitHub 正式版并设为 Latest |
+
+发布前在 [app/build.gradle.kts](./app/build.gradle.kts) 递增 `versionCode`，设置不带 `v` 的 `versionName` 并提交。给该提交打上 `v` 加版本名的标签并推送。正式版还需将发布提交合入 `main`。标签与包版本不一致时流程会停止。工作流生成更新说明并上传 APK 和 `SHA256SUMS`，无需再手动创建 Release。
+
+<details>
+<summary><strong>维护签名环境</strong></summary>
+
+签名任务使用原仓库的 `release` 环境，仅允许 `main` 分支和版本标签。环境中保存以下四项 Secrets。
+
+- `LEDGERPULSE_KEYSTORE_BASE64` 为原始 JKS 文件的 Base64 编码。
+- `LEDGERPULSE_STORE_PASSWORD`、`LEDGERPULSE_KEY_ALIAS`、`LEDGERPULSE_KEY_PASSWORD` 对应本地签名配置。
+
+签名任务在单独的运行器上处理未签名 APK，不检出源码。工作流校验包名、版本、签名证书和文件摘要。请保留原密钥的离线备份，并限制谁能更改工作流、推送到 `main` 或创建版本标签。
+
+</details>
+
 ## 本地构建
 
 项目使用 **Kotlin、Jetpack Compose、Material 3 和 Room**。准备 JDK 17 和 Android SDK Platform 34，通过 `ANDROID_HOME` 或根目录 `local.properties` 中的 `sdk.dir` 指定 SDK 路径。仓库已包含 Gradle Wrapper。
