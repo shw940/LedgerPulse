@@ -66,6 +66,16 @@ class CalendarDayTest {
         assertTrue(calendarDays(emptyMap(), "CNY", linked.posted, linked.pending(month), now).isEmpty())
     }
 
+    @Test fun onlyScheduledDatesAreMarkedForMultiWeekPlansWithoutAddingHeat() {
+        val schedule = FixedSchedule(listOf(plan.copy(period = RepeatPeriod.WEEKLY, interval = 2)))
+        val pending = schedule.pending(YearMonth.from(date))
+        val days = calendarDays(emptyMap(), "CNY", emptySet(), pending, now)
+        assertEquals(setOf(date, date.plusDays(14)), days.keys)
+        assertEquals(FixedMark.DUE, days.getValue(date).fixed)
+        assertEquals(FixedMark.UPCOMING, days.getValue(date.plusDays(14)).fixed)
+        assertTrue(days.values.all { it.heat == 0 })
+    }
+
     @Test fun dueTakesPriorityOverUpcomingAndPostedOnTheSameDay() {
         val later = plan.copy(id = 2, startMinute = 780)
         val pending = FixedSchedule(listOf(later, plan)).pending(YearMonth.from(date))

@@ -41,6 +41,7 @@ internal data class CaptureEntryUiState(
     val draft: PendingExpenseDraft,
     val expression: String = "",
     val period: RepeatPeriod? = null,
+    val intervalText: String = "1",
     val editingPlan: FixedPlan? = null,
     val bannerState: RecognizeBannerState? = null,
     val autoPickerConsumed: Boolean = false
@@ -55,11 +56,13 @@ internal data class CaptureEntryUiState(
         draft.transactionType, draft.categoryPrimary, draft.categorySecondary
     )
 
+    val interval: Int? get() = intervalText.toIntOrNull()?.takeIf { it > 0 }
+
     fun switchType(type: TransactionType): CaptureEntryUiState {
         if (editingPlan != null || draft.fromScreenshot || type == draft.transactionType) return this
         return copy(
             draft = draft.copy(transactionType = type, categoryPrimary = "", categorySecondary = ""),
-            period = null, bannerState = null
+            period = null, intervalText = "1", bannerState = null
         )
     }
 
@@ -70,7 +73,8 @@ internal data class CaptureEntryUiState(
         return FixedPlan(
             id = editingPlan?.id ?: 0L, name = draft.merchant.trim(), amount = requireNotNull(amount),
             currency = draft.currency, category = draft.categoryPrimary, secondary = draft.categorySecondary,
-            startDay = day, period = requireNotNull(period), paused = editingPlan?.paused == true,
+            startDay = day, period = requireNotNull(period), interval = requireNotNull(interval),
+            paused = editingPlan?.paused == true,
             activeFrom = if (editingPlan == null) day else today.toEpochDay(),
             startMinute = start.hour * 60 + start.minute, note = draft.note.trim()
         )
@@ -93,7 +97,7 @@ internal data class CaptureEntryUiState(
                     .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
             ),
             expression = LedgerCalculator.formatMinor(plan.amount, plan.currency),
-            period = plan.period, editingPlan = plan
+            period = plan.period, intervalText = plan.interval.toString(), editingPlan = plan
         )
     }
 }

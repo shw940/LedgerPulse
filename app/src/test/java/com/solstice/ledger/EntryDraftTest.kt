@@ -53,11 +53,29 @@ class EntryDraftTest {
         assertEquals("居家", plan.category)
         assertEquals("房租", plan.secondary)
         assertEquals(RepeatPeriod.MONTHLY, plan.period)
+        assertEquals(1, plan.interval)
+        assertEquals("每月31日 17:45", plan.scheduleLabel())
         assertEquals(start.toLocalTime(), plan.time())
         val due = DueExpense(plan, day.plusMonths(1))
         assertFalse(due.isDue(start.plusMonths(1).minusSeconds(1)))
         assertTrue(due.isDue(start.plusMonths(1)))
         assertEquals(plan, CaptureEntryUiState.edit(plan).toPlan(day))
+    }
+
+    @Test fun editingTheIntervalKeepsTheStartDateAndAppliesFromToday() {
+        val dec = java.time.LocalDate.of(2026, 12, 1)
+        val weekly = entry.toPlan(day).copy(startDay = dec.toEpochDay(), period = RepeatPeriod.WEEKLY)
+        val edited = CaptureEntryUiState.edit(weekly).copy(intervalText = "2").toPlan(dec.plusDays(8))
+        assertEquals(dec, edited.start())
+        assertEquals(listOf(15, 29), edited.upcoming(dec).take(2).map { it.dayOfMonth }.toList())
+        assertEquals("每 2 周 17:45", edited.scheduleLabel())
+        assertEquals(edited, CaptureEntryUiState.edit(edited).toPlan(dec.plusDays(8)))
+    }
+
+    @Test fun emptyNonPositiveAndOverflowingIntervalsCannotBeSaved() {
+        for (input in listOf("", "0", "-2", "1.5", "2147483648")) {
+            assertThrows(IllegalArgumentException::class.java) { entry.copy(intervalText = input).toPlan(day) }
+        }
     }
 
     @Test fun switchingToIncomeKeepsDetailsButClearsScheduleAndCategory() {

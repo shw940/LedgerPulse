@@ -6,9 +6,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,12 +29,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.solstice.ledger.core.design.*
@@ -65,6 +71,11 @@ internal fun EntryScreen(
     val draft = state.draft
     val type = draft.transactionType
     val fixed = state.period != null
+    val intervalError = when {
+        !fixed || state.interval != null -> null
+        state.intervalText.all { it == '0' } -> "请输入大于 0 的整数"
+        else -> "间隔太大"
+    }
     val original = state.editingPlan
     val colors = MaterialTheme.colorScheme
     val accent = if (type == TransactionType.EXPENSE) colors.primary else LedgerSemanticColors.income()
@@ -150,7 +161,7 @@ internal fun EntryScreen(
                             else onSave(draft.copy(amountMinor = amount))
                         }
                     },
-                    enabled = !saving && !state.isRecognizing && amount != null && state.hasCategory,
+                    enabled = !saving && !state.isRecognizing && amount != null && state.hasCategory && intervalError == null,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
                 ) { Text(if (saving) "正在保存…" else "保存", style = MaterialTheme.typography.titleMedium) }
             }
@@ -175,20 +186,22 @@ internal fun EntryScreen(
                 onChange = { viewModel.update(state.copy(expression = it)) })
             if (type == TransactionType.EXPENSE && !draft.fromScreenshot && original == null) {
                 LedgerSegments(listOf("普通支出", "定期支出"), if (fixed) 1 else 0, accent, Modifier.fillMaxWidth()) {
-                    viewModel.update(state.copy(period = if (it == 1) state.period ?: RepeatPeriod.MONTHLY else null))
+                    if (it == 0) viewModel.update(state.copy(period = null, intervalText = "1"))
+                    else if (!fixed) viewModel.update(state.copy(period = RepeatPeriod.MONTHLY))
                 }
             }
             Surface(shape = MaterialTheme.shapes.large, color = colors.surfaceContainerLow) {
                 Column(Modifier.fillMaxWidth()) {
-                    if (fixed) {
-                        Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Text("重复频率", style = MaterialTheme.typography.bodyMedium)
-                            Spacer(Modifier.width(18.dp))
-                            LedgerSegments(RepeatPeriod.entries.map { it.label }, requireNotNull(state.period).ordinal,
-                                accent, Modifier.weight(1f)) {
-                                viewModel.update(state.copy(period = RepeatPeriod.entries[it]))
-                            }
+                    state.period?.let { period ->
+                        RepeatFrequency(period, state.intervalText, intervalError != null,
+                            onInterval = { viewModel.update(state.copy(intervalText = it)) },
+                            onPeriod = {
+                                focus.clearFocus()
+                                viewModel.update(state.copy(period = it))
+                            })
+                        if (intervalError != null) {
+                            Text(intervalError, Modifier.padding(start = 16.dp, bottom = 4.dp),
+                                color = colors.error, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     EntryRow(if (fixed) "起始时间" else "记录时间",
@@ -242,6 +255,69 @@ internal fun EntryScreen(
         text = { Text("删除「${original.title()}」后，已入账的账单会保留。") },
         confirmButton = { TextButton(onClick = { deleting = false; submit { onRemovePlan(original) } }) { Text("删除计划") } },
         dismissButton = { TextButton(onClick = { deleting = false }) { Text("取消") } })
+}
+
+@Composable
+private fun RepeatFrequency(
+    period: RepeatPeriod, interval: String, invalid: Boolean,
+    onInterval: (String) -> Unit, onPeriod: (RepeatPeriod) -> Unit
+) {
+    BoxWithConstraints(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+        val style = MaterialTheme.typography.bodyMedium
+        val labelWidth = with(LocalDensity.current) { style.fontSize.toDp() * 5 }
+        val fieldWidth = 52.dp
+        val gap = 8.dp
+        val units = RepeatPeriod.entries
+        val showLabel = maxWidth >= labelWidth + fieldWidth + gap * 3 + 48.dp * units.size
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+            if (showLabel) Text("重复频率", style = style)
+            Text("每", style = style)
+            IntervalField(interval, invalid, Modifier.width(fieldWidth), onInterval)
+            LedgerSegments(units.map { it.label }, period.ordinal, MaterialTheme.colorScheme.primary, Modifier.weight(1f)) {
+                onPeriod(units[it])
+            }
+        }
+    }
+}
+
+@Composable
+private fun IntervalField(interval: String, invalid: Boolean, modifier: Modifier, onChange: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    var selection by remember { mutableStateOf(TextRange.Zero) }
+    LaunchedEffect(focused) {
+        if (focused) selection = TextRange(0, interval.length)
+    }
+    val outline = when {
+        invalid -> colors.error
+        focused -> colors.primary
+        else -> colors.outlineVariant
+    }
+    BasicTextField(
+        value = TextFieldValue(interval, selection),
+        onValueChange = {
+            if (it.text.all(Char::isDigit)) {
+                selection = it.selection
+                onChange(it.text)
+            }
+        },
+        modifier = modifier.semantics { contentDescription = "重复间隔" },
+        interactionSource = interaction,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        textStyle = MaterialTheme.typography.titleSmall.copy(color = colors.onSurface, textAlign = TextAlign.Center),
+        cursorBrush = SolidColor(colors.primary),
+        decorationBox = { input ->
+            Box(
+                Modifier.heightIn(min = 48.dp).padding(vertical = 5.dp)
+                    .background(colors.surface, MaterialTheme.shapes.medium)
+                    .border(1.dp, outline, MaterialTheme.shapes.medium)
+                    .padding(horizontal = 4.dp),
+                contentAlignment = Alignment.Center
+            ) { input() }
+        }
+    )
 }
 
 @Composable

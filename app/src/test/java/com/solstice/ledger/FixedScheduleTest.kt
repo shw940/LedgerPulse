@@ -21,12 +21,50 @@ class FixedScheduleTest {
         assertFalse(plan.occurs(start.plusMonths(2).minusDays(1)))
     }
 
-    @Test fun schedulesAgreeWithEachIndividualDateAcrossLeapYears() {
+    @Test fun scheduleKeepsTheOriginalDayAcrossQuarterEndsAndLeapYears() {
+        val quarterly = plan.copy(interval = 3)
+        assertEquals("每 3 个月", quarterly.scheduleLabel())
+        assertEquals(listOf("2026-04-30", "2026-07-31", "2026-10-31", "2027-01-31"),
+            quarterly.upcoming(start.plusDays(1)).take(4).map { it.toString() }.toList())
+        assertTrue(quarterly.occurs(LocalDate.of(2026, 4, 30)))
+        assertFalse(quarterly.occurs(LocalDate.of(2026, 7, 30)))
+        assertTrue(FixedSchedule(listOf(quarterly)).pending(YearMonth.of(2026, 5)).isEmpty())
+
+        val dec = LocalDate.of(2027, 12, 31)
+        val alternate = plan.copy(startDay = dec.toEpochDay(), interval = 2)
+        assertEquals(listOf("2028-02-29", "2028-04-30", "2028-06-30", "2028-08-31"),
+            alternate.upcoming(dec.plusDays(1)).take(4).map { it.toString() }.toList())
+    }
+
+    @Test fun dailyAndWeeklyIntervalsStayAlignedAfterSkippedAndPostedDates() {
+        val daily = plan.copy(period = RepeatPeriod.DAILY, interval = 3)
+        val weekly = plan.copy(id = 2, period = RepeatPeriod.WEEKLY, interval = 2)
+        val schedule = FixedSchedule(listOf(daily, weekly), listOf(
+            FixedDecision(1, start.toEpochDay(), 123), FixedDecision(2, start.toEpochDay(), null)
+        ))
+        assertEquals(LocalDate.of(2026, 2, 3), schedule.firstPending(daily))
+        assertEquals(LocalDate.of(2026, 2, 14), schedule.firstPending(weekly))
+        assertFalse(weekly.occurs(start.plusWeeks(1)))
+        val resumed = weekly.copy(activeFrom = start.plusDays(15).toEpochDay())
+        assertEquals(LocalDate.of(2026, 2, 28), schedule.firstPending(resumed))
+        assertFalse(resumed.occurs(start.plusWeeks(2)))
+        assertNull(schedule.firstPending(resumed.copy(paused = true)))
+    }
+
+    @Test fun schedulesMatchCalendarDatesAcrossLeapYears() {
         for (period in RepeatPeriod.entries) {
-            val rule = plan.copy(period = period)
+            val rule = plan.copy(period = period, interval = 3)
             val end = start.plusYears(4)
-            val expected = generateSequence(start.minusDays(5)) { it.plusDays(1) }
+            val expected = generateSequence(0L) { it + 3 }.map { offset ->
+                when (period) {
+                    RepeatPeriod.DAILY -> start.plusDays(offset)
+                    RepeatPeriod.WEEKLY -> start.plusWeeks(offset)
+                    RepeatPeriod.MONTHLY -> start.plusMonths(offset)
+                }
+            }.takeWhile { it < end }.toList()
+            val actual = generateSequence(start.minusDays(5)) { it.plusDays(1) }
                 .takeWhile { it < end }.filter(rule::occurs).toList()
+            assertEquals(expected, actual)
             assertEquals(expected, rule.upcoming(start.minusDays(5)).takeWhile { it < end }.toList())
         }
     }

@@ -14,8 +14,13 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.YearMonth
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 
-enum class RepeatPeriod(val label: String) { DAILY("每天"), WEEKLY("每周"), MONTHLY("每月") }
+enum class RepeatPeriod(val label: String, val unit: ChronoUnit) {
+    DAILY("天", ChronoUnit.DAYS),
+    WEEKLY("周", ChronoUnit.WEEKS),
+    MONTHLY("月", ChronoUnit.MONTHS)
+}
 
 // 日历计划按当地日期和时分重复。始终以原始起始日为锚点，2 月截短不影响 3 月。
 @Entity(tableName = "fixed_plans")
@@ -32,38 +37,45 @@ data class FixedPlan(
     val activeFrom: Long = startDay,
     // 旧计划没有指定时刻，仍按确认时刻入账。
     val startMinute: Int? = null,
-    @ColumnInfo(defaultValue = "''") val note: String = ""
+    @ColumnInfo(defaultValue = "''") val note: String = "",
+    @ColumnInfo(defaultValue = "1") val interval: Int = 1
 ) {
+    init {
+        require(interval > 0)
+    }
+
     fun start(): LocalDate = LocalDate.ofEpochDay(startDay)
 
     fun time(): LocalTime? = startMinute?.let { LocalTime.of(it / 60, it % 60) }
     fun title(): String = name.ifBlank { secondary.ifBlank { category } }
     fun scheduleLabel(): String = listOfNotNull(cycleLabel(), time()?.toString()).joinToString(" ")
 
-    fun cycleLabel(): String = when (period) {
-        RepeatPeriod.DAILY -> "每天"
-        RepeatPeriod.WEEKLY -> "每周" + "一二三四五六日"[start().dayOfWeek.value - 1]
-        RepeatPeriod.MONTHLY -> "每月${start().dayOfMonth}日"
-    }
-
-    fun occurs(date: LocalDate): Boolean {
-        if (paused || date.toEpochDay() < maxOf(startDay, activeFrom)) return false
+    fun cycleLabel(): String {
+        if (interval > 1) {
+            val unit = if (period == RepeatPeriod.MONTHLY) "个月" else period.label
+            return "每 $interval $unit"
+        }
         return when (period) {
-            RepeatPeriod.DAILY -> true
-            RepeatPeriod.WEEKLY -> date.dayOfWeek == start().dayOfWeek
-            RepeatPeriod.MONTHLY -> date.dayOfMonth == minOf(start().dayOfMonth, date.lengthOfMonth())
+            RepeatPeriod.DAILY -> "每天"
+            RepeatPeriod.WEEKLY -> "每周" + "一二三四五六日"[start().dayOfWeek.value - 1]
+            RepeatPeriod.MONTHLY -> "每月${start().dayOfMonth}日"
         }
     }
+
+    fun occurs(date: LocalDate): Boolean = upcoming(date).firstOrNull() == date
 
     fun upcoming(from: LocalDate): Sequence<LocalDate> {
         if (paused) return emptySequence()
+        val anchor = start()
         val first = LocalDate.ofEpochDay(maxOf(from.toEpochDay(), activeFrom, startDay))
-        return when (period) {
-            RepeatPeriod.DAILY -> generateSequence(first) { it.plusDays(1) }
-            RepeatPeriod.WEEKLY -> generateSequence(first.with(java.time.temporal.TemporalAdjusters.nextOrSame(start().dayOfWeek))) { it.plusWeeks(1) }
-            RepeatPeriod.MONTHLY -> generateSequence(YearMonth.from(first)) { it.plusMonths(1) }
-                .map { it.atDay(minOf(start().dayOfMonth, it.lengthOfMonth())) }.filter { it >= first }
-        }
+        val unit = period.unit
+        val elapsed = anchor.until(first, unit)
+        val limit = anchor.until(LocalDate.MAX, unit)
+        // 从起始日计算每一期，避免短月截断或修改生效日改变后续日期。
+        return generateSequence(elapsed - elapsed % interval) { it + interval }
+            .takeWhile { it <= limit }
+            .map { anchor.plus(it, unit) }
+            .dropWhile { it < first }
     }
 }
 

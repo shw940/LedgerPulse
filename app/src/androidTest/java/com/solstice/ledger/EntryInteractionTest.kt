@@ -3,6 +3,8 @@ package com.solstice.ledger
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.lifecycle.viewmodel.CreationExtras
+import androidx.test.platform.app.InstrumentationRegistry
 import com.solstice.ledger.core.design.AiModelConfigForm
 import com.solstice.ledger.core.design.theme.LedgerExpressiveTheme
 import com.solstice.ledger.core.model.AiEndpointConfig
@@ -12,6 +14,9 @@ import com.solstice.ledger.core.store.FixedDecision
 import com.solstice.ledger.core.store.FixedPlan
 import com.solstice.ledger.core.store.FixedSchedule
 import com.solstice.ledger.core.store.RepeatPeriod
+import com.solstice.ledger.feature.entry.CaptureDraftViewModel
+import com.solstice.ledger.feature.entry.CaptureEntryUiState
+import com.solstice.ledger.feature.entry.EntryScreen
 import com.solstice.ledger.feature.home.CalendarDay
 import com.solstice.ledger.feature.home.FixedMark
 import com.solstice.ledger.feature.home.FixedExpenseScreen
@@ -27,6 +32,38 @@ import java.time.YearMonth
 
 class EntryInteractionTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun fixedIntervalCanBeEditedAndInvalidValuesBlockSaving() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val vm = CaptureDraftViewModel.factory(context) { error("不需要识图") }
+            .create(CaptureDraftViewModel::class.java, CreationExtras.Empty)
+        val start = LocalDateTime.of(2026, 12, 1, 9, 0).toLocalDate()
+        val plan = FixedPlan(1, "月卡", 3000, "CNY", "交通", "", start.toEpochDay(), RepeatPeriod.WEEKLY,
+            startMinute = 540, interval = 2)
+        vm.start(CaptureEntryUiState.edit(plan))
+        var saved: FixedPlan? = null
+        compose.setContent {
+            LedgerExpressiveTheme {
+                EntryScreen(vm, false, emptyList(), {}, {}, {}, { saved = it }, {})
+            }
+        }
+        val interval = compose.onNodeWithContentDescription("重复间隔")
+        interval.assertTextEquals("2")
+        compose.onNodeWithText("周").assertIsSelected()
+        val save = compose.onNodeWithText("保存")
+        for (value in listOf("", "0", "2147483648")) {
+            interval.performTextReplacement(value)
+            save.assertIsNotEnabled()
+        }
+        interval.performTextReplacement("3")
+        compose.onNodeWithText("月").performClick().assertIsSelected()
+        save.assertIsEnabled().performClick()
+        compose.runOnIdle {
+            val edited = requireNotNull(saved)
+            assertEquals(start, edited.start())
+            assertEquals("每 3 个月 09:00", edited.scheduleLabel())
+        }
+    }
 
     @Test fun fixedExpensesLeaveCreationToBottomNavigation() {
         val now = LocalDateTime.of(2026, 12, 12, 9, 0)
