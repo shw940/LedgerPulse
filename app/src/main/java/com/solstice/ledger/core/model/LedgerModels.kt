@@ -118,6 +118,9 @@ data class TransactionEvidence(
     val verifiedOriginalMinor: Long? = null,
     val timeReliable: Boolean = false
 ) {
+    fun sourceName(): String = sourceAppName.trim().takeUnless { it.isEmpty() || it == sourceAppPackage }
+        ?: sourceType.label
+
     fun paymentMethodDisplay(): String = fundingAccount.ifBlank { paymentChannel }
 }
 

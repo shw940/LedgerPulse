@@ -91,6 +91,7 @@ import com.solstice.ledger.core.model.ExpenseField
 import com.solstice.ledger.core.model.ExpenseItem
 import com.solstice.ledger.core.model.LedgerTimeFormatters
 import com.solstice.ledger.core.model.MoneyFormatters
+import com.solstice.ledger.core.model.TransactionEvidence
 import com.solstice.ledger.core.model.TransactionType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -171,6 +172,7 @@ private fun currencyDisplay(code: String): String {
 @Composable
 fun ExpenseDetailScreen(
     expense: Expense?,
+    evidences: List<TransactionEvidence>,
     otherExpenses: List<Expense>,
     onBack: () -> Unit,
     onSave: suspend (
@@ -311,6 +313,7 @@ fun ExpenseDetailScreen(
         val locked = expense.userLockedFields
         DetailContentList(
             current = current,
+            evidences = evidences,
             locked = locked,
             isRefunded = expense.isRefunded,
             refundedAmountMinor = expense.refundedAmountMinor,
@@ -390,6 +393,7 @@ fun ExpenseDetailScreen(
 @Composable
 internal fun DetailContentList(
     current: DetailDraft,
+    evidences: List<TransactionEvidence>,
     locked: Set<ExpenseField>,
     isRefunded: Boolean,
     refundedAmountMinor: Long,
@@ -436,6 +440,7 @@ internal fun DetailContentList(
                     label = "商户",
                     modifier = highlight(DetailEditor.MERCHANT),
                     value = displayMerchant(current, locked),
+                    maxLines = 2,
                     locked = ExpenseField.MERCHANT in locked,
                     onClick = { onOpenEditor(DetailEditor.MERCHANT) }
                 )
@@ -454,6 +459,7 @@ internal fun DetailContentList(
                     label = "时间",
                     modifier = highlight(DetailEditor.DATE_TIME),
                     value = formatReceiptDateTime(current.occurredAt),
+                    maxLines = 2,
                     locked = ExpenseField.OCCURRED_AT in locked,
                     onClick = { onOpenEditor(DetailEditor.DATE_TIME) }
                 )
@@ -493,6 +499,10 @@ internal fun DetailContentList(
                     locked = ExpenseField.NOTE in locked,
                     onClick = { onOpenEditor(DetailEditor.NOTE) }
                 )
+                if (evidences.isNotEmpty()) {
+                    GroupDivider()
+                    RecordSources(evidences, current.occurredAt)
+                }
             }
         }
 

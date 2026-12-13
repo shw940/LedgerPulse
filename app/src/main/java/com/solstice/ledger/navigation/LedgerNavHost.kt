@@ -399,7 +399,7 @@ internal fun LedgerAppRoot(
                             onExpenseClick = { id -> navController.navigate(Routes.detail(id)) },
                             onOpenSearch = { navController.navigate(Routes.SEARCH) { launchSingleTop = true } },
                             onReadSources = { id ->
-                                app.store.getEvidencesForExpense(id).map { it.sourceAppName.ifBlank { it.sourceType.label } }.distinct()
+                                app.store.getEvidencesForExpense(id).map { it.sourceName() }.distinct()
                             },
                             onMergePending = { evidenceId, target, amount ->
                                 app.expenseManager.resolvePendingMerge(evidenceId, target.id, amount, expected = target)
@@ -614,9 +614,12 @@ internal fun LedgerAppRoot(
                         val expenseId = entry.arguments?.getLong("expenseId") ?: -1L
                         val expense by remember(expenseId) { app.store.observeExpense(expenseId) }
                             .collectAsStateWithLifecycle(initialValue = null)
+                        val evidences by remember(expenseId) { app.store.observeEvidencesForExpense(expenseId) }
+                            .collectAsStateWithLifecycle(initialValue = emptyList())
 
                         ExpenseDetailScreen(
                             expense = expense,
+                            evidences = evidences,
                             otherExpenses = expenses,
                             onBack = { navController.popBackStack() },
                             onSave = { txType, amountMinor, currency, merchant, p, s, note, occurredAt ->

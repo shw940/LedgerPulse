@@ -55,7 +55,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -210,23 +209,6 @@ fun CategoryIconBadge(
             contentDescription = primary,
             tint = fgColor,
             modifier = Modifier.size(size * 0.5f)
-        )
-    }
-}
-
-@Composable
-fun MultiEvidenceBadge(count: Int, modifier: Modifier = Modifier) {
-    if (count <= 1) return
-    Surface(
-        modifier = modifier,
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.primaryContainer
-    ) {
-        Text(
-            text = "${count}条凭证",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
         )
     }
 }

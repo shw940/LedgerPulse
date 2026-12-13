@@ -984,7 +984,7 @@ private fun InlinePendingBanner(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "${evidence.sourceAppName.ifBlank { evidence.sourceType.label }} · 待确认",
+                        text = "${evidence.sourceName()} · 待确认",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         maxLines = 1,

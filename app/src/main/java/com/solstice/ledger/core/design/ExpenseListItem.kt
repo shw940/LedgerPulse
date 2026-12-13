@@ -49,7 +49,6 @@ internal fun ExpenseListItem(
                     style = titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 if (fixed) Icon(Icons.Rounded.EventRepeat, "定期支出", Modifier.size(15.dp), tint = colors.primary)
-                MultiEvidenceBadge(count = expense.evidenceCount)
             }
         },
         supportingContent = {
