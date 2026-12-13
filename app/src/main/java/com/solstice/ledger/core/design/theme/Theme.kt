@@ -14,8 +14,10 @@ import androidx.compose.ui.platform.LocalContext
 import com.solstice.ledger.core.model.AppThemePalette
 
 // 1. 清透金融蓝（默认）：微冷灰画布 + 纯白通透卡片 + Google 信托蓝主色 + 翠绿收入语义色
+internal val FinanceBlue = Color(0xFF1A56DB)
+
 private val FinanceBlueLightColors = lightColorScheme(
-    primary = Color(0xFF1A56DB),
+    primary = FinanceBlue,
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFDBE7FF),
     onPrimaryContainer = Color(0xFF001A5C),

@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,15 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.solstice.ledger.core.design.theme.LedgerMotion
 import com.solstice.ledger.core.model.MoneyFormatters
-
-@Composable
-internal fun SettingsButton(badge: Boolean, onClick: () -> Unit) {
-    IconButton(onClick = onClick) {
-        BadgedBox(badge = { if (badge) Badge() }) {
-            Icon(Icons.Rounded.Tune, "设置", Modifier.size(22.dp))
-        }
-    }
-}
 
 /** 保持金额精确到分。按实际字宽适配长金额，不用浮点数做金额插值。 */
 @Composable

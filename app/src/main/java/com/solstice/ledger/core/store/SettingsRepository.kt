@@ -12,6 +12,7 @@ import org.json.JSONArray
 
 class SettingsRepository(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    internal val budgets = BudgetStore(prefs)
     private val updateLock = Any()
 
     private val _settings = MutableStateFlow(load())
@@ -63,7 +64,6 @@ class SettingsRepository(context: Context) {
             monitoredPackages = decodeModelList(prefs.getString(KEY_MONITORED_PACKAGES, null)).toSet(),
             smsDirectListenEnabled = prefs.getBoolean(KEY_SMS_DIRECT_LISTEN, false),
             keepAliveEnabled = prefs.getBoolean(KEY_KEEP_ALIVE, false),
-            monthlyBudgetMinor = prefs.getLong(KEY_MONTHLY_BUDGET_MINOR, 0L).coerceAtLeast(0L),
             themePalette = AppThemePalette.fromName(prefs.getString(KEY_THEME_PALETTE, null)),
             customPaymentMethods = decodeModelList(prefs.getString(KEY_CUSTOM_PAYMENT_METHODS, null)),
             // 老用户迁移：从未写过该键但已保存过 API Key 的，视为已完成引导
@@ -85,7 +85,6 @@ class SettingsRepository(context: Context) {
             .putString(KEY_MONITORED_PACKAGES, encodeModelList(s.monitoredPackages.toList()))
             .putBoolean(KEY_SMS_DIRECT_LISTEN, s.smsDirectListenEnabled)
             .putBoolean(KEY_KEEP_ALIVE, s.keepAliveEnabled)
-            .putLong(KEY_MONTHLY_BUDGET_MINOR, s.monthlyBudgetMinor.coerceAtLeast(0L))
             .putString(KEY_THEME_PALETTE, s.themePalette.name)
             .putString(KEY_CUSTOM_PAYMENT_METHODS, encodeModelList(s.customPaymentMethods))
             .putBoolean(KEY_ONBOARDING_COMPLETED, s.onboardingCompleted)
@@ -123,7 +122,6 @@ class SettingsRepository(context: Context) {
         private const val KEY_MONITORED_PACKAGES = "monitored_packages_json"
         private const val KEY_SMS_DIRECT_LISTEN = "sms_direct_listen_enabled"
         private const val KEY_KEEP_ALIVE = "keep_alive"
-        private const val KEY_MONTHLY_BUDGET_MINOR = "monthly_budget_minor"
         private const val KEY_THEME_PALETTE = "theme_palette"
         private const val KEY_CUSTOM_PAYMENT_METHODS = "custom_payment_methods_json"
         private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"

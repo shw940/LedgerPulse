@@ -47,7 +47,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.solstice.ledger.core.design.theme.LedgerMotion
+import com.solstice.ledger.core.model.LedgerTimeFormatters
 import java.time.YearMonth
+
+@Composable
+internal fun MonthNavigator(month: YearMonth, onChange: (YearMonth) -> Unit) {
+    val lastMonth = YearMonth.of(2100, 12)
+    var picking by remember { mutableStateOf(false) }
+    PickerHeader(
+        title = LedgerTimeFormatters.formatMonth(month),
+        pageUnit = "月",
+        canGoNext = month < lastMonth,
+        onPrev = { if (month > YearMonth.of(1, 1)) onChange(month.minusMonths(1)) },
+        onNext = { onChange(month.plusMonths(1)) },
+        onTitleClick = { picking = true }
+    )
+    if (picking) {
+        MonthPickerSheet(month, lastMonth, onChange, onDismiss = { picking = false })
+    }
+}
 
 @Composable
 internal fun MonthPickerSheet(

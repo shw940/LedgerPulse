@@ -41,7 +41,7 @@ class StatsInteractionTest {
                 StatsScreen(
                     selectedMonth = selected, onSelectMonth = { selected = it; changes.add(it) },
                     expenses = if (empty) emptyList() else bills, onExpenseClick = {},
-                    type = type, onTypeChange = { type = it }, onOpenSettings = {}, settingsBadge = false
+                    type = type, onTypeChange = { type = it }
                 )
             }
         }
@@ -49,6 +49,7 @@ class StatsInteractionTest {
 
     @Test fun emptyPeriodsKeepTheChartAndLeaveEntryToTheBottomBar() {
         show(empty = true)
+        compose.onNodeWithContentDescription("设置").assertDoesNotExist()
         for (type in listOf("支出", "收入")) {
             if (type == "收入") {
                 compose.onNodeWithText("支出").performClick()

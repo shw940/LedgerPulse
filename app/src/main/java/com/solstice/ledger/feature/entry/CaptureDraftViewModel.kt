@@ -83,9 +83,9 @@ internal data class CaptureEntryUiState(
     companion object {
         fun newEntry(
             type: TransactionType, occurredAt: Long = System.currentTimeMillis(),
-            fixed: Boolean = false
+            fixed: Boolean = false, currency: String = "CNY"
         ) = CaptureEntryUiState(
-            draft = PendingExpenseDraft(type, 0, "CNY", categoryPrimary = "", occurredAt = occurredAt),
+            draft = PendingExpenseDraft(type, 0, currency, categoryPrimary = "", occurredAt = occurredAt),
             period = RepeatPeriod.MONTHLY.takeIf { fixed && type == TransactionType.EXPENSE }
         )
 

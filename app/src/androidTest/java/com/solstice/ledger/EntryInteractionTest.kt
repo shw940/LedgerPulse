@@ -22,6 +22,8 @@ import com.solstice.ledger.feature.home.FixedMark
 import com.solstice.ledger.feature.home.FixedExpenseScreen
 import com.solstice.ledger.feature.home.MonthCalendar
 import com.solstice.ledger.feature.settings.SettingsHomeScreen
+import com.solstice.ledger.navigation.LedgerBottomBar
+import com.solstice.ledger.navigation.Routes
 import com.solstice.ledger.service.PermissionStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -32,6 +34,27 @@ import java.time.YearMonth
 
 class EntryInteractionTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun bottomNavigationKeepsOneCenteredAddButtonAndTheSettingsBadge() {
+        val route = mutableStateOf(Routes.HOME)
+        var added = 0
+        compose.setContent {
+            LedgerExpressiveTheme {
+                LedgerBottomBar(route.value, true, { route.value = it }, { added++ })
+            }
+        }
+        compose.onNodeWithText("记一笔").assertDoesNotExist()
+        compose.onNodeWithText("设置").assert(
+            SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "有待处理事项"))
+        val add = compose.onNodeWithContentDescription("记一笔")
+        val center = compose.onRoot().fetchSemanticsNode().boundsInRoot.center.x
+        assertEquals(center, add.fetchSemanticsNode().boundsInRoot.center.x, 2f)
+        for (label in listOf("统计", "预算", "设置", "明细")) {
+            compose.onNodeWithText(label).performClick().assertIsSelected()
+        }
+        add.performClick()
+        compose.runOnIdle { assertEquals(1, added) }
+    }
 
     @Test fun fixedIntervalCanBeEditedAndInvalidValuesBlockSaving() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -160,11 +183,12 @@ class EntryInteractionTest {
                     settings = AiSettings(), permissionStatus = PermissionStatus(notificationListenerGranted = true),
                     memoryCount = 0, updateState = AppUpdateUiState.Idle, badgeRelease = null,
                     onOpenPermissionSheet = {}, onOpenAutoCapture = { opened = true }, onOpenMonitoredApps = {},
-                    onOpenAiModel = {}, onOpenMemory = {}, onOpenAppearance = {}, onOpenAbout = {}, onBack = {}
+                    onOpenAiModel = {}, onOpenMemory = {}, onOpenAppearance = {}, onOpenAbout = {}
                 )
             }
         }
         compose.onNodeWithText("定期支出").assertDoesNotExist()
+        compose.onNodeWithContentDescription("返回").assertDoesNotExist()
         compose.onNodeWithText("自动记账").performClick()
         compose.runOnIdle { assertTrue(opened) }
     }

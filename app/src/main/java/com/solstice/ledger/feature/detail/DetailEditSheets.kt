@@ -406,7 +406,8 @@ internal fun CategoryPickerSheet(
     initialPrimary: String,
     initialSecondary: String,
     onCommit: (primary: String, secondary: String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    includeChildren: Boolean = false
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -562,7 +563,7 @@ internal fun CategoryPickerSheet(
                                     selected = selectedPrimary == activeP && selectedSecondary.isBlank(),
                                     enabled = activeP == expandedInRow,
                                     onClick = { selectedSecondary = ""; confirmSelection() },
-                                    label = { Text("仅选$activeP") }
+                                    label = { Text(if (includeChildren) "全部$activeP" else "仅选$activeP") }
                                 )
                                 CategoryTaxonomy.subcategoriesFor(activeP, type).forEach { sub ->
                                     val subSelected = selectedPrimary == activeP && selectedSecondary == sub

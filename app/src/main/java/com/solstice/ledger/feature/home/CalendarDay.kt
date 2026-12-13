@@ -1,6 +1,7 @@
 package com.solstice.ledger.feature.home
 
 import com.solstice.ledger.core.model.Expense
+import com.solstice.ledger.core.model.budgetCurrency
 import com.solstice.ledger.core.model.TransactionType
 import com.solstice.ledger.core.store.DueExpense
 import java.time.LocalDate
@@ -25,7 +26,7 @@ internal fun calendarDays(
 ): Map<LocalDate, CalendarDay> {
     val spending = byDay.mapValues { (_, bills) ->
         bills.sumOf { bill ->
-            if (bill.transactionType == TransactionType.EXPENSE && bill.currency == currency && !bill.isRefunded)
+            if (bill.transactionType == TransactionType.EXPENSE && bill.currency.budgetCurrency() == currency && !bill.isRefunded)
                 bill.amountMinor else 0L
         }
     }

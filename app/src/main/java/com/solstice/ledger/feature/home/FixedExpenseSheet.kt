@@ -34,7 +34,7 @@ internal fun FixedExpenseSheet(
 ) {
     val plan = due.plan
     val matches = remember(due, schedule, expenses) {
-        expenses.filter { it.id !in schedule.posted && due.matches(it) }
+        schedule.candidates(due, expenses).toList()
     }
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -75,7 +75,7 @@ internal fun FixedExpenseSheet(
                     if (matches.isNotEmpty()) {
                         Hint("当天有同金额支出，关联后不会重复记账。")
                         matches.forEach { bill ->
-                            PlanLine(expenseRowTitle(bill), LedgerTimeFormatters.formatTime(bill.occurredAt), "关联这笔") {
+                            PlanLine(expenseRowTitle(bill), "${LedgerTimeFormatters.formatTime(bill.occurredAt)} · ${bill.categoryDisplay()}", "关联这笔") {
                                 runAction { store.resolve(due, existingId = bill.id); onDay(due.date) }
                             }
                         }

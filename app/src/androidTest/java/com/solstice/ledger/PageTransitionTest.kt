@@ -41,6 +41,14 @@ class PageTransitionTest {
         verifyTransition("stats") { Box(Modifier.fillMaxSize().background(Color.Blue)) }
     }
 
+    @Test fun budgetTabDoesNotBlendTwoScreens() {
+        verifyTransition("budget") { Box(Modifier.fillMaxSize().background(Color.Blue)) }
+    }
+
+    @Test fun settingsTabDoesNotBlendTwoScreens() {
+        verifyTransition("settings") { Box(Modifier.fillMaxSize().background(Color.Blue)) }
+    }
+
     // 黑色底板上分别渲染红、蓝两页。检查空白区域和顶栏，避免只测动画结束后的静态界面。
     private fun verifyTransition(route: String, destination: @Composable () -> Unit) {
         lateinit var nav: NavHostController

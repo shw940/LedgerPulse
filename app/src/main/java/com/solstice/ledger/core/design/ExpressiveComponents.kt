@@ -236,6 +236,7 @@ fun CurrencyDropdownMenu(
     expanded: Boolean,
     selectedCode: String,
     onSelect: (String) -> Unit,
+    additionalCodes: Set<String> = emptySet(),
     onDismissRequest: () -> Unit
 ) {
     val normalizedSelected = selectedCode.uppercase()
@@ -247,7 +248,12 @@ fun CurrencyDropdownMenu(
         tonalElevation = 4.dp,
         shadowElevation = 10.dp
     ) {
-        MoneyFormatters.supportedCurrencies.forEach { option ->
+        val supported = MoneyFormatters.supportedCurrencies
+        val extra = additionalCodes.filter { code -> supported.none { it.code == code } }
+        extra.sorted().forEach { code ->
+            DropdownMenuItem(text = { Text(code) }, onClick = { onSelect(code); onDismissRequest() })
+        }
+        supported.forEach { option ->
             val isSelected = option.code == normalizedSelected
             DropdownMenuItem(
                 modifier = Modifier

@@ -2,16 +2,8 @@ package com.solstice.ledger.navigation
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.ui.graphics.Color
 import com.solstice.ledger.core.model.PendingExpenseDraft
+import com.solstice.ledger.feature.budget.BudgetScreen
 import com.solstice.ledger.feature.entry.EntryScreen
 import com.solstice.ledger.feature.entry.CaptureEntryUiState
 import com.solstice.ledger.feature.home.FixedExpenseScreen
@@ -22,19 +14,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
-import androidx.compose.material.icons.rounded.Insights
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -105,10 +90,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private object Routes {
+internal object Routes {
     const val ONBOARDING = "onboarding"
     const val HOME = "home"
     const val STATS = "stats"
+    const val BUDGET = "budget"
     const val SETTINGS = "settings"
     const val SETTINGS_AUTO_CAPTURE = "settings/auto_capture"
     const val SETTINGS_MONITORED_APPS = "settings/monitored_apps"
@@ -122,7 +108,7 @@ private object Routes {
     const val ENTRY = "entry"
     const val FIXED = "fixed"
 
-    val TOP_LEVEL = setOf(HOME, STATS)
+    val TOP_LEVEL = setOf(HOME, STATS, BUDGET, SETTINGS)
 
     fun detail(expenseId: Long) = "detail/$expenseId"
 
@@ -170,9 +156,15 @@ internal fun LedgerAppRoot(
     val fixedSchedule by app.fixedExpenses.schedule.collectAsStateWithLifecycle(initialValue = FixedSchedule())
     var statsType by rememberSaveable { mutableStateOf(TransactionType.EXPENSE) }
     var fixedMonth by rememberSaveable(selectedMonth) { mutableStateOf(selectedMonth) }
+    var budgetCurrency by rememberSaveable { mutableStateOf("CNY") }
+    var budgetMonth by rememberSaveable { mutableStateOf<YearMonth?>(null) }
     var review by remember { mutableStateOf<DueExpense?>(null) }
     var now by remember { mutableStateOf(LocalDateTime.now().withSecond(0).withNano(0)) }
     val today = now.toLocalDate()
+    val thisMonth = YearMonth.from(today)
+    LaunchedEffect(thisMonth) {
+        if (budgetMonth == thisMonth) budgetMonth = null
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -197,6 +189,8 @@ internal fun LedgerAppRoot(
     var launchPicker by rememberSaveable { mutableStateOf(false) }
 
     val settings by app.settingsRepository.settings.collectAsStateWithLifecycle()
+    val budgets = app.settingsRepository.budgets
+    val budgetBook by budgets.book.collectAsStateWithLifecycle()
     val updateState by app.updateManager.state.collectAsStateWithLifecycle()
     val updateSheetVisible by app.updateManager.sheetVisible.collectAsStateWithLifecycle()
     val badgeRelease by app.updateManager.badgeRelease.collectAsStateWithLifecycle()
@@ -233,16 +227,20 @@ internal fun LedgerAppRoot(
     fun openFromHome(route: String) {
         val current = navController.currentDestination?.route
         if (current == route) return
+        if (route == Routes.HOME) {
+            navController.popBackStack(Routes.HOME, inclusive = false, saveState = current in Routes.TOP_LEVEL)
+            return
+        }
         navController.navigate(route) {
-            popUpTo(Routes.HOME) { saveState = current == Routes.STATS }
+            popUpTo(Routes.HOME) { saveState = current in Routes.TOP_LEVEL }
             launchSingleTop = true
-            restoreState = route == Routes.STATS
+            restoreState = route in Routes.TOP_LEVEL
         }
     }
 
     fun openEntry(
         type: TransactionType, pick: Boolean = false, fixed: Boolean = false,
-        date: LocalDate? = null, plan: FixedPlan? = null
+        date: LocalDate? = null, plan: FixedPlan? = null, currency: String = "CNY"
     ) {
         review = null
         val entryDate = date ?: if (currentRoute == Routes.HOME && !pick && sharedImageUris.isEmpty()) {
@@ -250,7 +248,7 @@ internal fun LedgerAppRoot(
         } else null
         val millis = entryDate?.atTime(LocalTime.now())?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
         capture.start(if (plan != null) CaptureEntryUiState.edit(plan) else CaptureEntryUiState.newEntry(
-            type, millis ?: System.currentTimeMillis(), fixed
+            type, millis ?: System.currentTimeMillis(), fixed, currency
         ))
         launchPicker = pick
         navController.navigate(Routes.ENTRY) { launchSingleTop = true }
@@ -264,6 +262,7 @@ internal fun LedgerAppRoot(
                 openEntry(TransactionType.EXPENSE, fixed = true, date = start)
             }
             Routes.STATS -> openEntry(statsType)
+            Routes.BUDGET -> openEntry(TransactionType.EXPENSE, currency = budgetCurrency)
             else -> openEntry(TransactionType.EXPENSE)
         }
     }
@@ -318,9 +317,6 @@ internal fun LedgerAppRoot(
     val settingsBadge = badgeRelease != null || updateState is AppUpdateUiState.Downloading ||
         updateState is AppUpdateUiState.ReadyToInstall ||
         (settings.listenerEnabled && (!permissionStatus.notificationListenerGranted || settings.monitoredPackages.isEmpty()))
-    val openSettings: () -> Unit = {
-        navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
-    }
     suspend fun saveDraft(finalDraft: PendingExpenseDraft) {
         val newId = app.pipeline.saveDraft(finalDraft)
         shellViewModel.emitRecorded(
@@ -394,9 +390,12 @@ internal fun LedgerAppRoot(
                             isLoading = expensesOrNull == null,
                             pendingEvidences = pendingEvidences,
                             failedItems = failedItems,
-                            onOpenSettings = openSettings,
-                            settingsBadge = settingsBadge,
-                            monthlyBudgetMinor = settings.monthlyBudgetMinor,
+                            budgetBook = budgetBook,
+                            onOpenBudget = { currency ->
+                                budgetMonth = selectedMonth.takeUnless { it == thisMonth }
+                                budgetCurrency = currency
+                                openFromHome(Routes.BUDGET)
+                            },
                             onExpenseClick = { id -> navController.navigate(Routes.detail(id)) },
                             onOpenSearch = { navController.navigate(Routes.SEARCH) { launchSingleTop = true } },
                             onReadSources = { id ->
@@ -416,9 +415,6 @@ internal fun LedgerAppRoot(
                             },
                             onDeleteFailed = { failedId ->
                                 app.store.deleteFailedNotification(failedId)
-                            },
-                            onUpdateMonthlyBudget = { newBudget ->
-                                app.settingsRepository.update { it.copy(monthlyBudgetMinor = newBudget) }
                             },
                             onDeleteExpense = { expenseId ->
                                 app.expenseManager.deleteExpense(expenseId)
@@ -458,11 +454,25 @@ internal fun LedgerAppRoot(
                             selectedMonth = minOf(selectedMonth, YearMonth.from(today)),
                             onSelectMonth = shellViewModel::selectMonth,
                             expenses = expenses,
-                            onOpenSettings = openSettings,
-                            settingsBadge = settingsBadge,
                             onExpenseClick = { id -> navController.navigate(Routes.detail(id)) },
                             type = statsType,
                             onTypeChange = { statsType = it },
+                            modifier = topLevelModifier
+                        )
+                    }
+
+                    composable(Routes.BUDGET) {
+                        BudgetScreen(
+                            book = budgetBook,
+                            expenses = expenses,
+                            schedule = fixedSchedule,
+                            now = now,
+                            month = budgetMonth ?: thisMonth,
+                            currency = budgetCurrency,
+                            onMonth = { month -> budgetMonth = month.takeUnless { it == thisMonth } },
+                            onCurrency = { budgetCurrency = it },
+                            onChange = budgets::edit,
+                            onReview = { review = it },
                             modifier = topLevelModifier
                         )
                     }
@@ -501,7 +511,7 @@ internal fun LedgerAppRoot(
                             onOpenAbout = {
                                 navController.navigate(Routes.SETTINGS_ABOUT) { launchSingleTop = true }
                             },
-                            onBack = { popBackFrom(Routes.SETTINGS) }
+                            modifier = topLevelModifier
                         )
                     }
 
@@ -667,43 +677,7 @@ internal fun LedgerAppRoot(
                     exit = LedgerMotion.swapOut,
                     modifier = Modifier.align(Alignment.BottomCenter)
                 ) {
-                    val colors = MaterialTheme.colorScheme
-                    val tabColors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = colors.primary, selectedTextColor = colors.primary,
-                        indicatorColor = Color.Transparent
-                    )
-                    NavigationBar(containerColor = colors.surfaceContainer, tonalElevation = 0.dp) {
-                        NavigationBarItem(
-                            colors = tabColors,
-                            selected = currentRoute == Routes.HOME || currentRoute == Routes.FIXED,
-                            onClick = {
-                                if (navController.currentDestination?.route != Routes.HOME) {
-                                    // 起始目的地可能映射到离开 Tab 的已保存栈，直接返回现有首页条目。
-                                    navController.popBackStack(Routes.HOME, inclusive = false, saveState = currentRoute == Routes.STATS)
-                                }
-                            },
-                            icon = { Icon(Icons.AutoMirrored.Rounded.ReceiptLong, contentDescription = null) },
-                            label = { Text("明细") }
-                        )
-                        Button(
-                            onClick = { addEntry() },
-                            modifier = Modifier.height(48.dp),
-                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 3.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp)
-                        ) {
-                            Icon(Icons.Rounded.Add, null, Modifier.size(20.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("记一笔", style = MaterialTheme.typography.titleSmall)
-                        }
-                        NavigationBarItem(
-                            colors = tabColors,
-                            selected = currentRoute == Routes.STATS,
-                            onClick = { openFromHome(Routes.STATS) },
-                            icon = { Icon(Icons.Rounded.Insights, contentDescription = null) },
-                            label = { Text("统计") }
-                        )
-
-                    }
+                    LedgerBottomBar(currentRoute, settingsBadge, ::openFromHome, ::addEntry)
                 }
             }
 
@@ -714,8 +688,10 @@ internal fun LedgerAppRoot(
                     onDismiss = { review = null },
                     onDay = { date ->
                         review = null
-                        shellViewModel.selectDate(date)
-                        if (currentRoute != Routes.HOME) navController.popBackStack(Routes.HOME, false)
+                        if (currentRoute != Routes.BUDGET) {
+                            shellViewModel.selectDate(date)
+                            if (currentRoute != Routes.HOME) navController.popBackStack(Routes.HOME, false)
+                        }
                     }
                 )
             }

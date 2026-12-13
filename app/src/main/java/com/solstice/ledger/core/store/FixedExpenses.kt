@@ -105,6 +105,9 @@ data class FixedSchedule(
     val posted = decisions.mapNotNullTo(mutableSetOf()) { it.expenseId }
     private val handled = decisions.mapTo(mutableSetOf()) { it.planId to it.day }
 
+    fun candidates(due: DueExpense, expenses: List<Expense>): Sequence<Expense> =
+        expenses.asSequence().filter { it.id !in posted && due.matches(it) }
+
     fun pending(month: YearMonth): List<DueExpense> = plans.flatMap { plan ->
         plan.upcoming(month.atDay(1)).takeWhile { it <= month.atEndOfMonth() }
             .filter { (plan.id to it.toEpochDay()) !in handled }

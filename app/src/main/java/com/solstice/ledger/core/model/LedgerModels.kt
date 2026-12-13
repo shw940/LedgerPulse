@@ -253,8 +253,6 @@ data class AiSettings(
     /** 直接接收银行短信需 RECEIVE_SMS 权限。 */
     val smsDirectListenEnabled: Boolean = false,
     val keepAliveEnabled: Boolean = false,
-    /** 月度总预算（最小货币单位整数，如 3000.00 元 -> 300000；0 表示未设置） */
-    val monthlyBudgetMinor: Long = 0L,
     val themePalette: AppThemePalette = AppThemePalette.FINANCE_BLUE,
     /** 兼容旧版留存的支付方式，仅供自动识别使用 */
     val customPaymentMethods: List<String> = emptyList(),

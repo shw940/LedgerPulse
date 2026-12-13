@@ -19,8 +19,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.solstice.ledger.core.design.CategoryIconBadge
 import com.solstice.ledger.core.design.LedgerSegments
-import com.solstice.ledger.core.design.MonthPickerSheet
-import com.solstice.ledger.core.design.PickerHeader
+import com.solstice.ledger.core.design.MonthNavigator
 import com.solstice.ledger.core.design.expenseRowTitle
 import com.solstice.ledger.core.model.Expense
 import com.solstice.ledger.core.model.LedgerTimeFormatters
@@ -31,7 +30,6 @@ import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 
-private val lastMonth = YearMonth.of(2100, 12)
 private val shortDate = DateTimeFormatter.ofPattern("M月d日")
 internal val fixedDateFormat = DateTimeFormatter.ofPattern("yyyy年M月d日")
 
@@ -79,7 +77,7 @@ internal fun FixedExpenseScreen(
             if (manage) {
                 PlanList(schedule, now, onEdit)
             } else {
-                ScheduleMonth(month, onMonthChange)
+                MonthNavigator(month, onMonthChange)
                 MonthList(schedule, now, month, expenses, onReview, onExpenseClick, onRestore)
             }
         }
@@ -95,25 +93,9 @@ private fun EmptyPlans() {
         Spacer(Modifier.weight(1f))
         Text("还没有定期支出", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
         Spacer(Modifier.height(8.dp))
-        Text("点底栏「记一笔」即可添加。", style = MaterialTheme.typography.bodyMedium,
+        Text("点底栏「＋」添加定期支出。", style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         Spacer(Modifier.weight(2f))
-    }
-}
-
-@Composable
-private fun ScheduleMonth(month: YearMonth, onChange: (YearMonth) -> Unit) {
-    var picking by remember { mutableStateOf(false) }
-    PickerHeader(
-        title = LedgerTimeFormatters.formatMonth(month),
-        pageUnit = "月",
-        canGoNext = month < lastMonth,
-        onPrev = { if (month > YearMonth.of(1, 1)) onChange(month.minusMonths(1)) },
-        onNext = { onChange(month.plusMonths(1)) },
-        onTitleClick = { picking = true }
-    )
-    if (picking) {
-        MonthPickerSheet(month, lastMonth, onChange, onDismiss = { picking = false })
     }
 }
 

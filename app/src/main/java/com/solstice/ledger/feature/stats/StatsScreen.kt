@@ -3,7 +3,6 @@ package com.solstice.ledger.feature.stats
 import androidx.activity.compose.BackHandler
 import com.solstice.ledger.core.design.LedgerSegments
 import com.solstice.ledger.core.design.LedgerTotal
-import com.solstice.ledger.core.design.SettingsButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -52,8 +51,6 @@ internal fun StatsScreen(
     onExpenseClick: (Long) -> Unit,
     type: TransactionType,
     onTypeChange: (TransactionType) -> Unit,
-    onOpenSettings: () -> Unit,
-    settingsBadge: Boolean,
     modifier: Modifier = Modifier
 ) {
     val today = LocalDate.now()
@@ -139,7 +136,6 @@ internal fun StatsScreen(
             summary, category, accent, tint, onBack,
             onType = onTypeChange, onCurrency = { currency = it }, onPeriod = changePeriod,
             hasCurrencyMenu = overviewSummary.availableCurrencies.size > 1,
-            settingsBadge = settingsBadge, onOpenSettings = onOpenSettings,
             onPick = { showPicker = true }, onSelect = select, offset = offset
         )
         LazyColumn(
@@ -223,8 +219,6 @@ private fun StatsHeader(
     tint: Color,
     onBack: () -> Unit,
     hasCurrencyMenu: Boolean,
-    settingsBadge: Boolean,
-    onOpenSettings: () -> Unit,
     onType: (TransactionType) -> Unit,
     onCurrency: (String) -> Unit,
     onPeriod: (StatsPeriodType) -> Unit,
@@ -243,7 +237,7 @@ private fun StatsHeader(
         val scale = LocalDensity.current.fontScale
         val showCurrency = category == null && hasCurrencyMenu
         val desiredWidth = (105.dp + 144.dp + if (hasCurrencyMenu) 94.dp else 0.dp) * scale.coerceAtLeast(1f)
-        val compact = maxWidth < desiredWidth + 48.dp
+        val compact = maxWidth < desiredWidth
         val tabs: @Composable () -> Unit = {
             LedgerSegments(
                 labels = StatsPeriodType.entries.map { it.label },
@@ -279,7 +273,6 @@ private fun StatsHeader(
                     )
                 }
                 if (!compact) tabs()
-                SettingsButton(settingsBadge, onOpenSettings)
             }
             if (compact) tabs()
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
