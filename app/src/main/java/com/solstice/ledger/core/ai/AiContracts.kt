@@ -16,11 +16,9 @@ enum class ResponseFormatMode { PLAIN_TEXT, JSON_OBJECT }
 
 data class ChatRequestOptions(
     val responseFormat: ResponseFormatMode = ResponseFormatMode.PLAIN_TEXT,
-    val maxTokens: Int = 1024,
     val callTimeoutSeconds: Long? = null
 ) {
     init {
-        require(maxTokens > 0)
         require(callTimeoutSeconds == null || callTimeoutSeconds > 0)
     }
 }

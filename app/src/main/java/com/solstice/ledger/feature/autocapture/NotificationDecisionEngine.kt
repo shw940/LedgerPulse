@@ -42,7 +42,7 @@ class NotificationDecisionEngine(
             .put("memories", TxExtractCodec.formatMemoriesForPrompt(snapshot.relevantMemories))
             .put("user_options", TxExtractCodec.userOptions(settings))
         val reply = transport.chatText(STATIC_SYSTEM_PROMPT, user.toString(), settings.modelConfig,
-            ChatRequestOptions(ResponseFormatMode.JSON_OBJECT, maxTokens = 1024, callTimeoutSeconds = 35L))
+            ChatRequestOptions(ResponseFormatMode.JSON_OBJECT, callTimeoutSeconds = 35L))
         val obj = parseProtocolObject(reply)
         val action = obj.optNullableString("action")
         val reason = obj.optNullableString("reason").orEmpty()

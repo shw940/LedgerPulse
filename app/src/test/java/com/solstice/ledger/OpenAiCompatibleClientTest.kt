@@ -11,7 +11,10 @@ import com.solstice.ledger.core.model.AiEndpointConfig
 import com.solstice.ledger.core.model.AiSettings
 import com.solstice.ledger.core.model.LedgerTimeFormatters
 import com.solstice.ledger.core.model.MemoryType
+import com.solstice.ledger.core.model.RawNotificationInput
 import com.solstice.ledger.core.model.UserMemory
+import com.solstice.ledger.feature.autocapture.NotificationContextSnapshot
+import com.solstice.ledger.feature.autocapture.NotificationDecisionEngine
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -68,23 +71,43 @@ class OpenAiCompatibleClientTest {
         return JSONObject().put("choices", JSONArray().put(JSONObject().put("message", message))).toString()
     }
 
+    private fun assertNoOutputLimit(body: JSONObject) {
+        for (name in listOf("max_tokens", "max_completion_tokens", "max_output_tokens")) {
+            assertFalse("Unexpected request parameter: $name", body.has(name))
+        }
+    }
+
     @Test
-    fun `chatText negotiates the cap and reuses it only for the same configuration`() = runTest {
-        val client = client { index ->
-            if (index == 1) 422 to """{"error":{"message":"valid range of max_tokens is [1, 2048]"}}"""
-            else 200 to chatReply("完成")
-        }
-        for (limit in listOf(64, 4096, 1024, 4096)) client.chatText("规则", "交易", options = ChatRequestOptions(maxTokens = limit))
-        assertEquals(listOf(64, 4096, 2048, 1024, 2048), requests.indices.map { requestJson(it).getInt("max_tokens") })
+    fun `notification recognition uses provider output defaults and keeps JSON and timeout settings`() = runTest {
+        val client = client { 200 to chatReply("""{"v":1,"action":"IGNORE","ignore_type":"OTHER"}""") }
+        val engine = NotificationDecisionEngine(client) { settings.copy(modelConfig = config.copy(modelId = "deepseek-flash")) }
+        val input = RawNotificationInput("test.app", "测试", "key", 1L, "通知", "测试内容")
+        engine.decide(input, NotificationContextSnapshot(1L, emptyList(), emptyList(), emptySet(), emptyList()))
+        val body = requestJson()
+        assertEquals("deepseek-flash", body.getString("model"))
+        assertEquals("json_object", body.getJSONObject("response_format").getString("type"))
+        assertEquals(35000 to 35_000_000_000L, timeouts.single())
+        assertNoOutputLimit(body)
+    }
+
+    @Test
+    fun `reasoning models omit both output limits and temperature`() = runTest {
+        val client = client { 200 to chatReply("完成") }
         for (model in listOf("provider/gpt-5", "o3-mini", "deepseek-reasoner", "deepseek-r1", "qwq")) {
-            client.chatText("规则", "交易", config.copy(modelId = model), ChatRequestOptions(maxTokens = 6000))
+            client.chatText("规则", "交易", config.copy(modelId = model))
             val body = requestJson(requests.lastIndex)
-            val field = if (model in listOf("provider/gpt-5", "o3-mini")) "max_completion_tokens" else "max_tokens"
-            assertEquals(16384, body.getInt(field))
+            assertNoOutputLimit(body)
             assertFalse(body.has("temperature"))
-            client.chatText("s", "u", config.copy(modelId = model), ChatRequestOptions(maxTokens = 64))
-            assertEquals(1024, requestJson(requests.lastIndex).getInt(field))
         }
+    }
+
+    @Test
+    fun `provider context errors do not trigger requests with smaller limits`() = runTest {
+        val client = client { 400 to """{"error":{"message":"max_tokens exceeds context window"}}""" }
+        val failure = runCatching { client.chatText("规则", "账单") }.exceptionOrNull()
+        assertTrue(failure is RecognitionException)
+        assertEquals(1, requests.size)
+        assertNoOutputLimit(requestJson())
     }
 
     @Test
@@ -95,6 +118,7 @@ class OpenAiCompatibleClientTest {
         client.chatText("s", "u", options = options)
         client.chatVision("s", "u", listOf(ImagePayload("", "image/jpeg")), options = options)
         client.chatText("s", "u", config.copy(modelId = "other"), options)
+        requests.indices.forEach { assertNoOutputLimit(requestJson(it)) }
         assertEquals(listOf(true, false, false, true, true), requests.indices.map { requestJson(it).has("response_format") })
         assertEquals("json_object", requestJson().getJSONObject("response_format").getString("type"))
     }
@@ -113,7 +137,7 @@ class OpenAiCompatibleClientTest {
         for (i in requests.indices) {
             val body = requestJson(i)
             assertEquals(draft.modelId, body.getString("model"))
-            assertEquals(64, body.getInt("max_tokens"))
+            assertNoOutputLimit(body)
             val parts = body.getJSONArray("messages").getJSONObject(1).getJSONArray("content")
             val imagePart = parts.getJSONObject(1)
             assertEquals("image_url", imagePart.getString("type"))
@@ -173,7 +197,7 @@ class OpenAiCompatibleClientTest {
         assertEquals("店铺券抵扣5元", result.note)
         assertEquals("咖啡店", result.merchant)
         assertEquals("招行储蓄卡 *1234", result.fundingAccount)
-        assertEquals(1536, requestJson().getInt("max_tokens"))
+        assertNoOutputLimit(requestJson())
         assertEquals(1700L, result.amountMinor)
         assertEquals(LedgerTimeFormatters.parseOccurredAtText("2026-12-09 08:45"), result.occurredAt)
         assertEquals(config.modelId, result.recognizerTag)
@@ -268,27 +292,6 @@ class OpenAiCompatibleClientTest {
         assertEquals("92233720368547758.07", obj.get("amount"))
         assertEquals("1.89e1", obj.getJSONObject("transaction").get("order_total"))
         assertEquals(Long.MAX_VALUE, com.solstice.ledger.core.model.MoneyFormatters.parseMajorToMinor(obj.getString("amount")))
-    }
-
-    @Test
-    fun `context window error does not poison static cap while numberless static cap caches step-down`() = runTest {
-        var step = 0
-        val client = client {
-            when (step++) {
-                0 -> 400 to """{"error":{"message":"input (3500) + max_tokens (4096) exceeds context window 4096, max_tokens must be <= 596"}}"""
-                1 -> 200 to chatReply("ok-context")
-                2 -> 200 to chatReply("ok-next")
-                3 -> 400 to """{"error":{"message":"max_tokens exceeded maximum allowed"}}"""
-                4 -> 200 to chatReply("ok-stepped")
-                else -> 200 to chatReply("ok-cached")
-            }
-        }
-        assertEquals("ok-context", client.chatText("s", "big", options = ChatRequestOptions(maxTokens = 4096)))
-        assertEquals("ok-next", client.chatText("s", "small", options = ChatRequestOptions(maxTokens = 4096)))
-        val other = config.copy(modelId = "low-cap")
-        assertEquals("ok-stepped", client.chatText("s", "u", other, ChatRequestOptions(maxTokens = 4096)))
-        assertEquals("ok-cached", client.chatText("s", "u", other, ChatRequestOptions(maxTokens = 4096)))
-        assertEquals(listOf(4096, 596, 4096, 4096, 2048, 2048), requests.indices.map { requestJson(it).getInt("max_tokens") })
     }
 
     @Test

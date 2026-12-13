@@ -116,28 +116,4 @@ class AiEndpointResolverTest {
         assertNull(LedgerTimeFormatters.parseOccurredAtText(""))
         assertNull(LedgerTimeFormatters.parseOccurredAtText("invalid-date"))
     }
-
-    @Test
-    fun `adaptive max_tokens uses provider cap then descending limits and finally omits the field`() {
-        assertEquals(
-            8192,
-            OpenAiCompatibleClient.resolveNextMaxTokens(400, "the valid range of max_tokens is [1, 8192]", 16384)
-        )
-        assertEquals(
-            4096,
-            OpenAiCompatibleClient.resolveNextMaxTokens(400, "max_completion_tokens must not exceed 4096", 16384)
-        )
-        assertEquals(
-            2048,
-            OpenAiCompatibleClient.resolveNextMaxTokens(400, "max_tokens must be > 1 and <= 2048", 4096)
-        )
-        val error = "max_tokens exceeded"
-        val steps = listOf(65536, 32768, 16384, 8192, 4096, 2048, 1024, -1)
-        for ((current, next) in steps.zipWithNext()) {
-            assertEquals(next, OpenAiCompatibleClient.resolveNextMaxTokens(422, error, current))
-        }
-        assertNull(OpenAiCompatibleClient.resolveNextMaxTokens(400, error, -1))
-        assertNull(OpenAiCompatibleClient.resolveNextMaxTokens(500, error, 16384))
-        assertNull(OpenAiCompatibleClient.resolveNextMaxTokens(400, "invalid model", 16384))
-    }
 }

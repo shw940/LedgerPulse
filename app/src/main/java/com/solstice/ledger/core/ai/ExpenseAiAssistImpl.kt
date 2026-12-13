@@ -45,7 +45,7 @@ class ExpenseAiAssistImpl(
             .put("user_options", TxExtractCodec.userOptions(settings))
             .put("memories", TxExtractCodec.formatMemoriesForPrompt(memories))
         val reply = transport.chatVision(SYSTEM_PROMPT, user.toString(), images, settings.modelConfig,
-            ChatRequestOptions(ResponseFormatMode.JSON_OBJECT, maxTokens = 1536))
+            ChatRequestOptions(ResponseFormatMode.JSON_OBJECT))
         val obj = parseProtocolObject(reply)
         val tag = settings.modelConfig.modelId
         when (obj.optNullableString("decision")) {

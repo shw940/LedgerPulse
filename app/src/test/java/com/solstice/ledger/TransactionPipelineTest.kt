@@ -54,7 +54,7 @@ internal class NotificationTestTransport(
     val requests = mutableListOf<JSONObject>()
 
     override suspend fun chatText(systemPrompt: String, userText: String, configOverride: AiEndpointConfig?, options: ChatRequestOptions): String {
-        assertEquals(ChatRequestOptions(ResponseFormatMode.JSON_OBJECT, 1024, 35), options)
+        assertEquals(ChatRequestOptions(ResponseFormatMode.JSON_OBJECT, callTimeoutSeconds = 35L), options)
         systems.add(systemPrompt)
         val user = JSONObject(userText)
         requests.add(user)
